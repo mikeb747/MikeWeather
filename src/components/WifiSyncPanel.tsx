@@ -8,6 +8,8 @@ interface WifiSyncPanelProps {
   onChangeStationMode: (mode: StationMode) => void;
   espUrl: string;
   onChangeEspUrl: (url: string) => void;
+  connectedSsid: string;
+  hostsEspData: boolean | null;
   wifiConnected: boolean;
   isSyncing: boolean;
   autoSyncOnReconnect: boolean;
@@ -29,6 +31,8 @@ export const WifiSyncPanel: React.FC<WifiSyncPanelProps> = ({
   onChangeStationMode,
   espUrl,
   onChangeEspUrl,
+  connectedSsid,
+  hostsEspData,
   wifiConnected,
   isSyncing,
   autoSyncOnReconnect,
@@ -56,7 +60,7 @@ export const WifiSyncPanel: React.FC<WifiSyncPanelProps> = ({
               className="inline-flex items-center gap-1.5 font-medium"
               style={{ color: 'var(--mw-ink)' }}
             >
-              {wifiConnected ? (
+              {wifiConnected && hostsEspData !== false ? (
                 <Wifi className="h-3.5 w-3.5" style={{ color: 'var(--mw-sync)' }} />
               ) : (
                 <WifiOff className="h-3.5 w-3.5" style={{ color: 'var(--mw-temp)' }} />
@@ -64,9 +68,11 @@ export const WifiSyncPanel: React.FC<WifiSyncPanelProps> = ({
               <span>
                 {isSyncing
                   ? 'Syncing missed history…'
-                  : wifiConnected
-                    ? 'Connected to MikeWeather Wi-Fi'
-                    : 'Disconnected from MikeWeather Wi-Fi'}
+                  : !wifiConnected
+                    ? `Disconnected from ${connectedSsid}`
+                    : hostsEspData === false
+                      ? `Connected to ${connectedSsid} (No /data host)`
+                      : `Connected to ${connectedSsid}`}
               </span>
             </span>
             <span aria-hidden="true">·</span>

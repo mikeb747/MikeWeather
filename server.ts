@@ -26,6 +26,97 @@ interface SensorState {
   sealevel: number | null;
 }
 
+interface SimulatedWifiNetwork {
+  ssid: string;
+  hostsEspData: boolean;
+  dataUrl: string;
+  available: boolean;
+  rssiDbm: number;
+  tempOffsetC: number;
+  pressureOffsetHpa: number;
+  description: string;
+}
+
+// Simulated nearby Wi-Fi landscape for testing hotspot discovery, availability,
+// non-ESP Wi-Fi flagging, and automatic Wi-Fi switching in preview.
+const wifiNetworks: SimulatedWifiNetwork[] = [
+  {
+    ssid: 'MikeWeather',
+    hostsEspData: true,
+    dataUrl: 'http://192.168.4.1/data',
+    available: true,
+    rssiDbm: -51,
+    tempOffsetC: 0,
+    pressureOffsetHpa: 0,
+    description: 'Primary ESP-12e Weather Station',
+  },
+  {
+    ssid: 'GardenWeather-ESP',
+    hostsEspData: true,
+    dataUrl: 'http://192.168.4.1/data',
+    available: true,
+    rssiDbm: -67,
+    tempOffsetC: -1.4,
+    pressureOffsetHpa: 0.4,
+    description: 'Garden Shed ESP-12e Node',
+  },
+  {
+    ssid: 'Greenhouse-ESP12',
+    hostsEspData: true,
+    dataUrl: 'http://192.168.4.1/data',
+    available: false,
+    rssiDbm: -92,
+    tempOffsetC: 3.1,
+    pressureOffsetHpa: -0.2,
+    description: 'Greenhouse Sensor Node',
+  },
+  {
+    ssid: 'HomeWiFi-5G',
+    hostsEspData: false,
+    dataUrl: 'http://192.168.4.1/data',
+    available: true,
+    rssiDbm: -44,
+    tempOffsetC: 0,
+    pressureOffsetHpa: 0,
+    description: 'Home Internet Router (No ESP /data)',
+  },
+];
+
+let connectedSsid = 'MikeWeather';
+
+type OledMode = 'all' | 'big_temp' | 'temp_rh' | 'pressure' | 'custom' | 'off';
+type OledRotation = 0 | 90 | 180 | 270;
+
+interface OledState {
+  attached: boolean;
+  mode: OledMode;
+  autoCycle: boolean;
+  invert: boolean;
+  dim: boolean;
+  rotation: OledRotation;
+  flip: boolean;
+  line1: string;
+  line2: string;
+}
+
+const VALID_OLED_MODES: OledMode[] = ['all', 'big_temp', 'temp_rh', 'pressure', 'custom', 'off'];
+
+let oledState: OledState = {
+  attached: true,
+  mode: 'all',
+  autoCycle: false,
+  invert: false,
+  dim: false,
+  rotation: 0,
+  flip: false,
+  line1: 'MikeWeather',
+  line2: 'ESP-12e Station',
+};
+
+function getActiveNetwork(): SimulatedWifiNetwork | undefined {
+  return wifiNetworks.find((n) => n.ssid === connectedSsid);
+}
+
 // Simulated clock offset lets users test offline catch-up gaps without waiting hours
 let simOffsetMs = 0;
 let bootSimTimeMs = Date.now();
@@ -48,18 +139,20 @@ function roundTo(value: number, decimals: number): number {
   return Math.round(value * factor) / factor;
 }
 
-// Deterministic diurnal weather curve so simulated sensors behave realistically
-function sampleEnvironmentAt(timestampMs: number): SensorState {
+function sampleEnvironmentAt(timestampMs: number, network?: SimulatedWifiNetwork): SensorState {
+  const tempOffset = network?.tempOffsetC ?? 0;
+  const pressOffset = network?.pressureOffsetHpa ?? 0;
+
   const hours = timestampMs / 3_600_000;
   const diurnalPhase = ((hours - 15) / 24) * Math.PI * 2;
   const baseTemp =
-    19.4 + 4.1 * Math.cos(diurnalPhase) + 0.45 * Math.sin(hours * 0.63);
+    19.4 + tempOffset + 4.1 * Math.cos(diurnalPhase) + 0.45 * Math.sin(hours * 0.63);
   const baseHumidity = Math.min(
     94,
     Math.max(26, 57 - 13 * Math.cos(diurnalPhase) + 2.4 * Math.cos(hours * 0.48))
   );
   const baseSeaLevel =
-    1014.6 + 2.7 * Math.sin(hours * 0.21) + 0.95 * Math.cos(hours * 0.62);
+    1014.6 + pressOffset + 2.7 * Math.sin(hours * 0.21) + 0.95 * Math.cos(hours * 0.62);
 
   const jitter1 = 0.14 * Math.sin(timestampMs / 7000);
   const jitter2 = 0.14 * Math.cos(timestampMs / 9000);
@@ -111,16 +204,15 @@ function seedHistory(nowMs: number, sampleCount = 72): void {
   lastHistSimMs = nowMs;
 }
 
-// Start with 6 hours (72 x 5 min) of ESP RAM history so first connect immediately shows history
 seedHistory(simNowMs(), 72);
-let currentState: SensorState = sampleEnvironmentAt(simNowMs());
+let currentState: SensorState = sampleEnvironmentAt(simNowMs(), getActiveNetwork());
 
 setInterval(() => {
   const now = simNowMs();
-  currentState = sampleEnvironmentAt(now);
+  currentState = sampleEnvironmentAt(now, getActiveNetwork());
   while (now - lastHistSimMs >= HIST_INTERVAL_MS) {
     lastHistSimMs += HIST_INTERVAL_MS;
-    recordHistory(sampleEnvironmentAt(lastHistSimMs));
+    recordHistory(sampleEnvironmentAt(lastHistSimMs, getActiveNetwork()));
   }
 }, UPDATE_INTERVAL_MS);
 
@@ -129,11 +221,23 @@ async function startServer(): Promise<void> {
   app.use(express.json());
 
   // Mirror ESP-12e /data endpoint from MikeWeather.ino
+  // Returns 404 when the simulated device is connected to a non-ESP Wi-Fi network
   app.get('/data', (_req, res) => {
-    const now = simNowMs();
-    currentState = sampleEnvironmentAt(now);
+    const active = getActiveNetwork();
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-store');
+
+    if (!active || !active.hostsEspData) {
+      res.status(404).json({
+        error: `Connected Wi-Fi "${connectedSsid}" does not host http://192.168.4.1/data`,
+        ssid: connectedSsid,
+        hostsEspData: false,
+      });
+      return;
+    }
+
+    const now = simNowMs();
+    currentState = sampleEnvironmentAt(now, active);
     res.json({
       t1: currentState.t1,
       t2: currentState.t2,
@@ -144,14 +248,98 @@ async function startServer(): Promise<void> {
       h2: currentState.h2,
       pressure: currentState.pressure,
       sealevel: currentState.sealevel,
+      oled: oledState.attached,
+      oledMode: VALID_OLED_MODES.indexOf(oledState.mode),
       up: Math.max(0, Math.floor((now - bootSimTimeMs) / 1000)),
     });
   });
 
+  // Mirror ESP-12e /oled GET/POST endpoints (supports both URL query params & JSON/form body)
+  app.options('/oled', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.status(204).end();
+  });
+
+  app.get('/oled', (_req, res) => {
+    const active = getActiveNetwork();
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+    if (!active || !active.hostsEspData) {
+      res.status(404).json({ error: `Connected Wi-Fi "${connectedSsid}" does not host /oled` });
+      return;
+    }
+    res.json(oledState);
+  });
+
+  app.post('/oled', express.urlencoded({ extended: false }), (req, res) => {
+    const active = getActiveNetwork();
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+    if (!active || !active.hostsEspData) {
+      res.status(404).json({ error: `Connected Wi-Fi "${connectedSsid}" does not host /oled` });
+      return;
+    }
+
+    const src = { ...req.query, ...(req.body && typeof req.body === 'object' ? req.body : {}) } as Record<
+      string,
+      unknown
+    >;
+
+    const parseBool = (val: unknown, fallback: boolean): boolean => {
+      if (typeof val === 'boolean') return val;
+      if (val === '1' || val === 'true') return true;
+      if (val === '0' || val === 'false') return false;
+      return fallback;
+    };
+
+    if (typeof src.mode === 'string' && VALID_OLED_MODES.includes(src.mode as OledMode)) {
+      oledState.mode = src.mode as OledMode;
+    }
+    oledState.autoCycle = parseBool(src.autoCycle, oledState.autoCycle);
+    oledState.invert = parseBool(src.invert, oledState.invert);
+    oledState.dim = parseBool(src.dim, oledState.dim);
+    if (src.rotation !== undefined) {
+      const raw = Number(src.rotation);
+      if (raw === 90 || raw === 1) oledState.rotation = 90;
+      else if (raw === 180 || raw === 2) oledState.rotation = 180;
+      else if (raw === 270 || raw === 3) oledState.rotation = 270;
+      else oledState.rotation = 0;
+      oledState.flip = oledState.rotation === 180;
+    } else if (src.flip !== undefined) {
+      const flipped = parseBool(src.flip, oledState.flip);
+      oledState.flip = flipped;
+      oledState.rotation = flipped ? 180 : 0;
+    }
+    if (typeof src.line1 === 'string') {
+      oledState.line1 = src.line1.slice(0, 20);
+    }
+    if (typeof src.line2 === 'string') {
+      oledState.line2 = src.line2.slice(0, 20);
+    }
+
+    res.json(oledState);
+  });
+
   // Mirror ESP-12e /history endpoint with optional ?after=<seq> incremental sync
   app.get('/history', (req, res) => {
+    const active = getActiveNetwork();
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+
+    if (!active || !active.hostsEspData) {
+      res.status(404).json({
+        error: `Connected Wi-Fi "${connectedSsid}" does not host http://192.168.4.1/history`,
+        ssid: connectedSsid,
+        hostsEspData: false,
+      });
+      return;
+    }
+
     const now = simNowMs();
-    const afterParam = typeof req.query.after === 'string' ? Number.parseInt(req.query.after, 10) : 0;
+    const afterParam =
+      typeof req.query.after === 'string' ? Number.parseInt(req.query.after, 10) : 0;
     const afterSeq = Number.isFinite(afterParam) && afterParam > 0 ? afterParam : 0;
 
     const oldestSeq = histCount > 0 ? histSeq - histCount + 1 : 0;
@@ -177,8 +365,6 @@ async function startServer(): Promise<void> {
       h.push(histH[idx]);
     }
 
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Cache-Control', 'no-store');
     res.json({
       size: HIST_SIZE,
       interval: Math.floor(HIST_INTERVAL_MS / 1000),
@@ -192,7 +378,85 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Simulator helper: advance the ESP-12e clock while the user is disconnected
+  // Simulated Wi-Fi hotspot discovery, availability & network switching
+  app.get('/api/wifi/status', (_req, res) => {
+    const active = getActiveNetwork();
+    res.json({
+      connectedSsid,
+      hostsEspData: Boolean(active?.hostsEspData),
+      expectedDataUrl: 'http://192.168.4.1/data',
+      networks: wifiNetworks.map((n) => ({
+        ssid: n.ssid,
+        hostsEspData: n.hostsEspData,
+        dataUrl: n.dataUrl,
+        available: n.available,
+        rssiDbm: n.rssiDbm,
+        description: n.description,
+      })),
+    });
+  });
+
+  app.post('/api/wifi/scan', (_req, res) => {
+    // Slightly jitter RSSI on available networks so scans feel alive
+    for (const net of wifiNetworks) {
+      if (net.available) {
+        const delta = Math.round((Math.random() - 0.5) * 4);
+        net.rssiDbm = Math.max(-85, Math.min(-38, net.rssiDbm + delta));
+      }
+    }
+    const active = getActiveNetwork();
+    res.json({
+      scannedAtMs: simNowMs(),
+      connectedSsid,
+      hostsEspData: Boolean(active?.hostsEspData),
+      networks: wifiNetworks.map((n) => ({
+        ssid: n.ssid,
+        hostsEspData: n.hostsEspData,
+        dataUrl: n.dataUrl,
+        available: n.available,
+        rssiDbm: n.rssiDbm,
+        description: n.description,
+      })),
+    });
+  });
+
+  app.post('/api/wifi/switch', (req, res) => {
+    const targetSsid = typeof req.body?.ssid === 'string' ? req.body.ssid.trim() : '';
+    const target = wifiNetworks.find((n) => n.ssid === targetSsid);
+    if (!target) {
+      res.status(404).json({ error: `Wi-Fi network "${targetSsid}" not found.` });
+      return;
+    }
+    if (!target.available) {
+      res.status(409).json({ error: `Wi-Fi network "${targetSsid}" is currently out of range.` });
+      return;
+    }
+    connectedSsid = target.ssid;
+    currentState = sampleEnvironmentAt(simNowMs(), target);
+    res.json({
+      connectedSsid,
+      hostsEspData: target.hostsEspData,
+      expectedDataUrl: 'http://192.168.4.1/data',
+    });
+  });
+
+  app.post('/api/wifi/toggle-availability', (req, res) => {
+    const targetSsid = typeof req.body?.ssid === 'string' ? req.body.ssid.trim() : '';
+    const target = wifiNetworks.find((n) => n.ssid === targetSsid);
+    if (!target) {
+      res.status(404).json({ error: `Wi-Fi network "${targetSsid}" not found.` });
+      return;
+    }
+    target.available = !target.available;
+    target.rssiDbm = target.available ? -62 : -95;
+    res.json({
+      ssid: target.ssid,
+      available: target.available,
+      rssiDbm: target.rssiDbm,
+    });
+  });
+
+  // Simulator helper: advance the ESP-12e clock while the user is disconnected / on another Wi-Fi
   app.post('/api/sim/advance', (req, res) => {
     const rawMinutes = Number(req.body?.minutes);
     if (!Number.isFinite(rawMinutes) || rawMinutes < 5 || rawMinutes > 1440) {
@@ -211,7 +475,7 @@ async function startServer(): Promise<void> {
     }
 
     simOffsetMs += advanceMs;
-    currentState = sampleEnvironmentAt(simNowMs());
+    currentState = sampleEnvironmentAt(simNowMs(), getActiveNetwork());
 
     res.json({
       advancedMinutes: Math.round(rawMinutes),
@@ -225,8 +489,8 @@ async function startServer(): Promise<void> {
   // Simulator helper: simulate an ESP-12e power cycle (RAM history resets)
   app.post('/api/sim/reboot', (_req, res) => {
     const now = simNowMs();
-    seedHistory(now, 3); // 15 min of fresh post-reboot readings
-    currentState = sampleEnvironmentAt(now);
+    seedHistory(now, 3);
+    currentState = sampleEnvironmentAt(now, getActiveNetwork());
     res.json({
       rebooted: true,
       seq: histSeq,
@@ -237,12 +501,15 @@ async function startServer(): Promise<void> {
 
   app.get('/api/sim/status', (_req, res) => {
     const now = simNowMs();
+    const active = getActiveNetwork();
     res.json({
       simNowMs: now,
       seq: histSeq,
       ringCount: histCount,
       ringCapacity: HIST_SIZE,
       uptimeSec: Math.max(0, Math.floor((now - bootSimTimeMs) / 1000)),
+      connectedSsid,
+      hostsEspData: Boolean(active?.hostsEspData),
     });
   });
 

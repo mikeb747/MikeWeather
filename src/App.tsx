@@ -1,8 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Settings, Trash2 } from 'lucide-react';
+import { HotspotsPanel } from './components/HotspotsPanel';
+import { OledRemotePanel } from './components/OledRemotePanel';
+import { SwitchWifiPromptModal } from './components/SwitchWifiPromptModal';
 import { TelemetryChart, type ChartSeriesDef } from './components/TelemetryChart';
 import { ThemeSettingsModal } from './components/ThemeSettingsModal';
 import { WifiSyncPanel } from './components/WifiSyncPanel';
+import {
+  loadKnownHotspots,
+  probeEspDataHost,
+  removeKnownHotspotBySsid,
+  saveKnownHotspots,
+  upsertKnownHotspot,
+} from './lib/hotspots';
 import {
   applyAppearanceToDocument,
   getAccentPalette,
@@ -30,9 +40,13 @@ import {
   syncSinceLastConnection,
 } from './lib/weatherSync';
 import type {
+  DataHostProbe,
   EspDataPayload,
   HistoryRangeKey,
+  KnownHotspot,
+  OledConfig,
   RangeOption,
+  ScannedWifiNetwork,
   StationMode,
   SyncSession,
   SyncWatermark,
@@ -60,15 +74,37 @@ export function App() {
 
   const [stationMode, setStationMode] = useState<StationMode>('simulator');
   const [espUrl, setEspUrl] = useState<string>('http://192.168.4.1');
+  const [connectedSsid, setConnectedSsid] = useState<string>('MikeWeather');
   const [wifiConnected, setWifiConnected] = useState<boolean>(true);
   const [autoSyncOnReconnect, setAutoSyncOnReconnect] = useState<boolean>(true);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const [knownHotspots, setKnownHotspots] = useState<KnownHotspot[]>(() => loadKnownHotspots());
+  const [scannedNetworks, setScannedNetworks] = useState<ScannedWifiNetwork[]>([]);
+  const [dataHostProbe, setDataHostProbe] = useState<DataHostProbe | null>(null);
+  const [isScanningWifi, setIsScanningWifi] = useState<boolean>(false);
+  const [isSwitchingWifi, setIsSwitchingWifi] = useState<boolean>(false);
+  const [switchPromptOpen, setSwitchPromptOpen] = useState<boolean>(false);
+  const [dismissedPromptSsid, setDismissedPromptSsid] = useState<string | null>(null);
+
   const [samples, setSamples] = useState<WeatherSample[]>(() => loadStoredSamples());
   const [watermark, setWatermark] = useState<SyncWatermark>(() => loadWatermark());
   const [sessions, setSessions] = useState<SyncSession[]>(() => loadSyncSessions());
   const [liveData, setLiveData] = useState<EspDataPayload | null>(null);
+  const [oledConfig, setOledConfig] = useState<OledConfig>({
+    attached: true,
+    mode: 'all',
+    autoCycle: false,
+    invert: false,
+    dim: false,
+    rotation: 0,
+    flip: false,
+    line1: 'MikeWeather',
+    line2: 'ESP-12e Station',
+  });
+  const [isSavingOled, setIsSavingOled] = useState<boolean>(false);
+  const [oledStatusMessage, setOledStatusMessage] = useState<string | null>(null);
 
   const [simClockMs, setSimClockMs] = useState<number>(() => Date.now());
   const [simEspSeq, setSimEspSeq] = useState<number | null>(null);
@@ -86,6 +122,12 @@ export function App() {
   watermarkRef.current = watermark;
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
+  const knownHotspotsRef = useRef(knownHotspots);
+  knownHotspotsRef.current = knownHotspots;
+  const connectedSsidRef = useRef(connectedSsid);
+  connectedSsidRef.current = connectedSsid;
+  const dismissedPromptSsidRef = useRef(dismissedPromptSsid);
+  dismissedPromptSsidRef.current = dismissedPromptSsid;
   const syncingRef = useRef(false);
 
   useEffect(() => {
@@ -142,76 +184,261 @@ export function App() {
   );
 
   const activeBaseUrl = stationMode === 'simulator' ? '' : espUrl.trim();
+  const displayDataUrl =
+    stationMode === 'simulator'
+      ? 'http://192.168.4.1/data'
+      : `${espUrl.trim().replace(/\/+$/, '')}/data`;
 
-  const refreshSimStatus = useCallback(async (): Promise<{ simNowMs: number; seq: number } | null> => {
+  const refreshSimStatus = useCallback(async (): Promise<{
+    simNowMs: number;
+    seq: number;
+    connectedSsid: string;
+    hostsEspData: boolean;
+  } | null> => {
     if (stationMode !== 'simulator') return null;
     try {
       const res = await fetch('/api/sim/status', { cache: 'no-store' });
       if (!res.ok) return null;
-      const data = (await res.json()) as { simNowMs: number; seq: number };
+      const data = (await res.json()) as {
+        simNowMs: number;
+        seq: number;
+        connectedSsid: string;
+        hostsEspData: boolean;
+      };
       setSimClockMs(data.simNowMs);
       setSimEspSeq(data.seq);
+      setConnectedSsid(data.connectedSsid);
       return data;
     } catch {
       return null;
     }
   }, [stationMode]);
 
-  const performSync = useCallback(async () => {
-    if (syncingRef.current) return;
-    syncingRef.current = true;
-    setIsSyncing(true);
-    setErrorMessage(null);
-
+  const scanWifiNetworks = useCallback(async () => {
+    setIsScanningWifi(true);
     try {
-      let refNowMs = Date.now();
       if (stationMode === 'simulator') {
-        const status = await refreshSimStatus();
-        if (status) refNowMs = status.simNowMs;
+        const res = await fetch('/api/wifi/scan', { method: 'POST' });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            connectedSsid: string;
+            networks: ScannedWifiNetwork[];
+          };
+          setConnectedSsid(data.connectedSsid);
+          setScannedNetworks(data.networks);
+        }
       }
-
-      const result = await syncSinceLastConnection(
+      const probe = await probeEspDataHost(
         activeBaseUrl,
-        samplesRef.current,
-        watermarkRef.current,
-        refNowMs
+        displayDataUrl,
+        connectedSsidRef.current
       );
-
-      setLiveData(result.liveData);
-      setSamples(result.samples);
-      setWatermark(result.watermark);
-      const nextSessions = [result.session, ...sessionsRef.current].slice(0, 50);
-      setSessions(nextSessions);
-
-      saveStoredSamples(result.samples);
-      saveWatermark(result.watermark);
-      saveSyncSessions(nextSessions);
-
-      if (result.session.windowStartMs !== null && result.session.windowEndMs !== null) {
-        setLastCatchUpWindow({
-          startMs: result.session.windowStartMs,
-          endMs: result.session.windowEndMs,
-        });
+      setDataHostProbe(probe);
+      if (!probe.hostsData && dismissedPromptSsidRef.current !== probe.connectedSsid) {
+        setSwitchPromptOpen(true);
       }
-
-      if (stationMode === 'simulator' && result.watermark.lastEspSeq !== null) {
-        setSimEspSeq(result.watermark.lastEspSeq);
-      }
-
-      setWifiConnected(true);
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Unable to reach the ESP-12e weather station.';
-      setErrorMessage(
-        stationMode === 'esp-wifi'
-          ? `Could not reach ${activeBaseUrl}. Connect this device to the MikeWeather Wi-Fi access point and verify the ESP-12e IP address. (${message})`
-          : `Sync failed: ${message}`
-      );
     } finally {
-      syncingRef.current = false;
-      setIsSyncing(false);
+      setIsScanningWifi(false);
     }
-  }, [activeBaseUrl, refreshSimStatus, stationMode]);
+  }, [activeBaseUrl, displayDataUrl, stationMode]);
+
+  const fetchOledState = useCallback(async (baseOverride?: string) => {
+    const cleanBase = (baseOverride !== undefined ? baseOverride : activeBaseUrl).replace(/\/+$/, '');
+    try {
+      const res = await fetch(`${cleanBase}/oled`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const cfg = (await res.json()) as Partial<OledConfig>;
+      const rotation =
+        cfg.rotation === 90 || cfg.rotation === 180 || cfg.rotation === 270
+          ? cfg.rotation
+          : cfg.flip
+            ? 180
+            : 0;
+      setOledConfig((prev) => ({
+        ...prev,
+        ...cfg,
+        rotation,
+        flip: rotation === 180,
+      }));
+    } catch {
+      // Unmodified firmware without /oled falls back cleanly
+    }
+  }, [activeBaseUrl]);
+
+  const handleUpdateOled = useCallback(
+    async (patch: Partial<OledConfig>) => {
+      const nextRotation =
+        patch.rotation !== undefined
+          ? patch.rotation
+          : patch.flip !== undefined
+            ? patch.flip
+              ? 180
+              : 0
+            : oledConfig.rotation;
+      const next: OledConfig = {
+        ...oledConfig,
+        ...patch,
+        rotation: nextRotation,
+        flip: nextRotation === 180,
+      };
+      setOledConfig(next);
+      setIsSavingOled(true);
+      setOledStatusMessage(null);
+      try {
+        const cleanBase = activeBaseUrl.replace(/\/+$/, '');
+        const body = new URLSearchParams({
+          mode: next.mode,
+          autoCycle: next.autoCycle ? '1' : '0',
+          invert: next.invert ? '1' : '0',
+          dim: next.dim ? '1' : '0',
+          rotation: String(next.rotation),
+          flip: next.rotation === 180 ? '1' : '0',
+          line1: next.line1.slice(0, 20),
+          line2: next.line2.slice(0, 20),
+        });
+        const res = await fetch(`${cleanBase}/oled`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: body.toString(),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const saved = (await res.json()) as Partial<OledConfig>;
+        const savedRot =
+          saved.rotation === 90 || saved.rotation === 180 || saved.rotation === 270
+            ? saved.rotation
+            : saved.flip
+              ? 180
+              : 0;
+        setOledConfig({
+          ...next,
+          ...saved,
+          rotation: savedRot,
+          flip: savedRot === 180,
+        });
+        setOledStatusMessage(`OLED updated · mode=${saved.mode ?? next.mode} · ${savedRot}°`);
+      } catch (err) {
+        setOledStatusMessage(
+          `Could not reach /oled (${err instanceof Error ? err.message : 'offline'})`
+        );
+      } finally {
+        setIsSavingOled(false);
+      }
+    },
+    [activeBaseUrl, oledConfig]
+  );
+
+  const performSync = useCallback(
+    async (overrideSsid?: string, overrideBaseUrl?: string) => {
+      if (syncingRef.current) return;
+      syncingRef.current = true;
+      setIsSyncing(true);
+      setErrorMessage(null);
+
+      try {
+        let refNowMs = Date.now();
+        let activeSsid = overrideSsid ?? connectedSsidRef.current;
+
+        if (stationMode === 'simulator') {
+          const [simStatus, wifiRes] = await Promise.all([
+            refreshSimStatus(),
+            fetch('/api/wifi/status', { cache: 'no-store' }),
+          ]);
+          if (simStatus) {
+            refNowMs = simStatus.simNowMs;
+            activeSsid = simStatus.connectedSsid;
+          }
+          if (wifiRes.ok) {
+            const wifiJson = (await wifiRes.json()) as {
+              connectedSsid: string;
+              networks: ScannedWifiNetwork[];
+            };
+            setScannedNetworks(wifiJson.networks);
+            activeSsid = wifiJson.connectedSsid;
+            setConnectedSsid(wifiJson.connectedSsid);
+          }
+        }
+
+        const baseToUse = overrideBaseUrl !== undefined ? overrideBaseUrl : activeBaseUrl;
+        const targetDisplayUrl =
+          stationMode === 'simulator'
+            ? 'http://192.168.4.1/data'
+            : `${baseToUse.replace(/\/+$/, '')}/data`;
+
+        // Verify that the current Wi-Fi actually hosts http://192.168.4.1/data first
+        const probe = await probeEspDataHost(baseToUse, targetDisplayUrl, activeSsid);
+        setDataHostProbe(probe);
+
+        if (!probe.hostsData) {
+          setErrorMessage(probe.reason);
+          if (dismissedPromptSsidRef.current !== activeSsid) {
+            setSwitchPromptOpen(true);
+          }
+          return;
+        }
+
+        const result = await syncSinceLastConnection(
+          baseToUse,
+          samplesRef.current,
+          watermarkRef.current,
+          refNowMs
+        );
+
+        setLiveData(result.liveData);
+        setSamples(result.samples);
+        setWatermark(result.watermark);
+        const nextSessions = [result.session, ...sessionsRef.current].slice(0, 50);
+        setSessions(nextSessions);
+
+        const nextHotspots = upsertKnownHotspot(knownHotspotsRef.current, {
+          ssid: activeSsid,
+          dataUrl: targetDisplayUrl,
+          syncedAtMs: result.session.syncedAtMs,
+          addedReadings: Math.max(1, result.session.addedCount),
+        });
+        setKnownHotspots(nextHotspots);
+
+        saveStoredSamples(result.samples);
+        saveWatermark(result.watermark);
+        saveSyncSessions(nextSessions);
+        saveKnownHotspots(nextHotspots);
+
+        if (result.session.windowStartMs !== null && result.session.windowEndMs !== null) {
+          setLastCatchUpWindow({
+            startMs: result.session.windowStartMs,
+            endMs: result.session.windowEndMs,
+          });
+        }
+
+        if (stationMode === 'simulator' && result.watermark.lastEspSeq !== null) {
+          setSimEspSeq(result.watermark.lastEspSeq);
+        }
+
+        setWifiConnected(true);
+        setSwitchPromptOpen(false);
+        setDismissedPromptSsid(null);
+        void fetchOledState(baseToUse);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Unable to reach the ESP-12e weather station.';
+        const failProbe: DataHostProbe = {
+          checkedAtMs: Date.now(),
+          connectedSsid: connectedSsidRef.current,
+          targetUrl: displayDataUrl,
+          hostsData: false,
+          reason: `Current Wi-Fi (${connectedSsidRef.current}) does not host ${displayDataUrl} (${message}).`,
+        };
+        setDataHostProbe(failProbe);
+        setErrorMessage(failProbe.reason);
+        if (dismissedPromptSsidRef.current !== connectedSsidRef.current) {
+          setSwitchPromptOpen(true);
+        }
+      } finally {
+        syncingRef.current = false;
+        setIsSyncing(false);
+      }
+    },
+    [activeBaseUrl, displayDataUrl, refreshSimStatus, stationMode]
+  );
 
   useEffect(() => {
     void performSync();
@@ -229,7 +456,7 @@ export function App() {
   }, [autoSyncOnReconnect, performSync, stationMode, wifiConnected]);
 
   useEffect(() => {
-    if (!wifiConnected) return;
+    if (!wifiConnected || dataHostProbe?.hostsData === false) return;
 
     const timer = window.setInterval(async () => {
       if (syncingRef.current) return;
@@ -260,7 +487,7 @@ export function App() {
     }, 2000);
 
     return () => window.clearInterval(timer);
-  }, [activeBaseUrl, refreshSimStatus, stationMode, wifiConnected]);
+  }, [activeBaseUrl, dataHostProbe?.hostsData, refreshSimStatus, stationMode, wifiConnected]);
 
   const handleDisconnect = () => {
     setWifiConnected(false);
@@ -269,7 +496,103 @@ export function App() {
 
   const handleConnectAndSync = () => {
     setWifiConnected(true);
+    setDismissedPromptSsid(null);
     void performSync();
+  };
+
+  const handleSwitchToHotspot = async (hotspot: KnownHotspot) => {
+    setIsSwitchingWifi(true);
+    setErrorMessage(null);
+    try {
+      if (stationMode === 'simulator') {
+        const res = await fetch('/api/wifi/switch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ssid: hotspot.ssid }),
+        });
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(body.error ?? `HTTP ${res.status}`);
+        }
+        setConnectedSsid(hotspot.ssid);
+        setWifiConnected(true);
+        setDismissedPromptSsid(null);
+        await performSync(hotspot.ssid, '');
+      } else {
+        const base = hotspot.dataUrl.replace(/\/data\/?$/i, '');
+        setEspUrl(base);
+        setConnectedSsid(hotspot.ssid);
+        setWifiConnected(true);
+        setDismissedPromptSsid(null);
+        await performSync(hotspot.ssid, base);
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Could not switch Wi-Fi hotspot.');
+    } finally {
+      setIsSwitchingWifi(false);
+    }
+  };
+
+  const handleSimulateNonEspWifi = async () => {
+    setIsSwitchingWifi(true);
+    setErrorMessage(null);
+    try {
+      const res = await fetch('/api/wifi/switch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ssid: 'HomeWiFi-5G' }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setConnectedSsid('HomeWiFi-5G');
+      setWifiConnected(true);
+      setDismissedPromptSsid(null);
+
+      const wifiStatusRes = await fetch('/api/wifi/status', { cache: 'no-store' });
+      if (wifiStatusRes.ok) {
+        const wifiJson = (await wifiStatusRes.json()) as { networks: ScannedWifiNetwork[] };
+        setScannedNetworks(wifiJson.networks);
+      }
+
+      const probe = await probeEspDataHost('', 'http://192.168.4.1/data', 'HomeWiFi-5G');
+      setDataHostProbe(probe);
+      if (!probe.hostsData) {
+        setSwitchPromptOpen(true);
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to switch simulated Wi-Fi.');
+    } finally {
+      setIsSwitchingWifi(false);
+    }
+  };
+
+  const handleToggleSimAvailability = async (ssid: string) => {
+    try {
+      const res = await fetch('/api/wifi/toggle-availability', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ssid }),
+      });
+      if (!res.ok) return;
+      const wifiStatusRes = await fetch('/api/wifi/status', { cache: 'no-store' });
+      if (wifiStatusRes.ok) {
+        const wifiJson = (await wifiStatusRes.json()) as { networks: ScannedWifiNetwork[] };
+        setScannedNetworks(wifiJson.networks);
+      }
+    } catch {
+      // Ignore transient toggle error
+    }
+  };
+
+  const handleAddHotspot = (ssid: string, dataUrl: string) => {
+    const next = upsertKnownHotspot(knownHotspots, { ssid, dataUrl });
+    setKnownHotspots(next);
+    saveKnownHotspots(next);
+  };
+
+  const handleRemoveHotspot = (ssid: string) => {
+    const next = removeKnownHotspotBySsid(knownHotspots, ssid);
+    setKnownHotspots(next);
+    saveKnownHotspots(next);
   };
 
   const handleSimulateGap = async (minutes: number) => {
@@ -315,7 +638,7 @@ export function App() {
     const content =
       format === 'csv'
         ? samplesToCsv(samples)
-        : JSON.stringify({ watermark, samples, sessions }, null, 2);
+        : JSON.stringify({ watermark, knownHotspots, samples, sessions }, null, 2);
     const mime = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8';
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
@@ -345,11 +668,13 @@ export function App() {
   const summaries = useMemo(() => computeSummaries(visibleSamples), [visibleSamples]);
 
   const simPendingCount = useMemo(() => {
-    if (stationMode !== 'simulator' || wifiConnected || simEspSeq === null) return null;
+    if (stationMode !== 'simulator' || (wifiConnected && dataHostProbe?.hostsData !== false) || simEspSeq === null) {
+      return null;
+    }
     if (watermark.lastEspSeq === null) return simEspSeq;
     if (simEspSeq < watermark.lastEspSeq) return simEspSeq;
     return Math.max(0, simEspSeq - watermark.lastEspSeq);
-  }, [stationMode, wifiConnected, simEspSeq, watermark.lastEspSeq]);
+  }, [stationMode, wifiConnected, dataHostProbe?.hostsData, simEspSeq, watermark.lastEspSeq]);
 
   const latestReading = samples[samples.length - 1] ?? null;
   const displayTempAvg = liveData?.tavg ?? latestReading?.tavg ?? null;
@@ -381,6 +706,12 @@ export function App() {
               className="whitespace-nowrap shrink-0 transition-opacity hover:opacity-100"
             >
               Overview
+            </a>
+            <a
+              href="#hotspots"
+              className="whitespace-nowrap shrink-0 transition-opacity hover:opacity-100"
+            >
+              Hotspots
             </a>
             <a
               href="#history"
@@ -425,16 +756,19 @@ export function App() {
       </header>
 
       <main className="mx-auto max-w-[1200px] space-y-8 px-5 py-7">
-        {/* Section 1: Wi-Fi Connection & Catch-Up Sync Control */}
+        {/* Section 1: Wi-Fi Connection, Known Hotspots & Live Telemetry */}
         <div id="overview" className="scroll-mt-20 space-y-5">
           <WifiSyncPanel
             stationMode={stationMode}
             onChangeStationMode={(mode) => {
               setStationMode(mode);
               setErrorMessage(null);
+              setDismissedPromptSsid(null);
             }}
             espUrl={espUrl}
             onChangeEspUrl={setEspUrl}
+            connectedSsid={connectedSsid}
+            hostsEspData={dataHostProbe?.hostsData ?? null}
             wifiConnected={wifiConnected}
             isSyncing={isSyncing}
             autoSyncOnReconnect={autoSyncOnReconnect}
@@ -449,6 +783,23 @@ export function App() {
             onSyncNow={() => void performSync()}
             onSimulateGap={(mins) => void handleSimulateGap(mins)}
             onSimulateReboot={() => void handleSimulateReboot()}
+          />
+
+          <HotspotsPanel
+            stationMode={stationMode}
+            connectedSsid={connectedSsid}
+            knownHotspots={knownHotspots}
+            scannedNetworks={scannedNetworks}
+            probe={dataHostProbe}
+            isScanning={isScanningWifi}
+            isSwitching={isSwitchingWifi || isSyncing}
+            onScan={() => void scanWifiNetworks()}
+            onSwitchToHotspot={(spot) => void handleSwitchToHotspot(spot)}
+            onSimulateNonEspWifi={() => void handleSimulateNonEspWifi()}
+            onToggleSimAvailability={(ssid) => void handleToggleSimAvailability(ssid)}
+            onAddHotspot={handleAddHotspot}
+            onRemoveHotspot={handleRemoveHotspot}
+            onOpenSwitchPrompt={() => setSwitchPromptOpen(true)}
           />
 
           {/* Focal Telemetry Row */}
@@ -586,6 +937,16 @@ export function App() {
               </section>
             </div>
           </div>
+
+          <OledRemotePanel
+            config={oledConfig}
+            liveData={liveData}
+            disabled={!wifiConnected || dataHostProbe?.hostsData === false}
+            isSaving={isSavingOled}
+            statusMessage={oledStatusMessage}
+            onUpdateConfig={(patch) => void handleUpdateOled(patch)}
+            onRefreshOled={() => void fetchOledState()}
+          />
         </div>
 
         {/* Section 2: Downloaded Sensor History Charts */}
@@ -847,6 +1208,21 @@ export function App() {
         onClose={() => setSettingsOpen(false)}
         settings={appearance}
         onChange={setAppearance}
+      />
+
+      <SwitchWifiPromptModal
+        open={switchPromptOpen}
+        stationMode={stationMode}
+        probe={dataHostProbe}
+        knownHotspots={knownHotspots}
+        scannedNetworks={scannedNetworks}
+        isSwitching={isSwitchingWifi || isSyncing}
+        onSwitchToHotspot={(spot) => void handleSwitchToHotspot(spot)}
+        onRecheckCurrentWifi={() => void performSync()}
+        onDismiss={() => {
+          setSwitchPromptOpen(false);
+          setDismissedPromptSsid(connectedSsid);
+        }}
       />
     </div>
   );

@@ -8,6 +8,8 @@ export interface EspDataPayload {
   h2: number | null;
   pressure: number | null;
   sealevel: number | null;
+  oled?: boolean;
+  oledMode?: number;
   up: number;
 }
 
@@ -80,3 +82,44 @@ export interface ReadingSummary {
   max: number;
   count: number;
 }
+
+export interface KnownHotspot {
+  ssid: string;
+  dataUrl: string;
+  lastSyncedAtMs: number | null;
+  totalReadingsSynced: number;
+  notes?: string;
+}
+
+export interface ScannedWifiNetwork {
+  ssid: string;
+  hostsEspData: boolean;
+  dataUrl: string;
+  available: boolean;
+  rssiDbm: number;
+  description: string;
+}
+
+export interface DataHostProbe {
+  checkedAtMs: number;
+  connectedSsid: string;
+  targetUrl: string;
+  hostsData: boolean;
+  reason: string;
+}
+
+export type OledMode = 'all' | 'big_temp' | 'temp_rh' | 'pressure' | 'custom' | 'off';
+export type OledRotation = 0 | 90 | 180 | 270;
+
+export interface OledConfig {
+  attached: boolean;
+  mode: OledMode;
+  autoCycle: boolean;
+  invert: boolean;
+  dim: boolean;
+  rotation: OledRotation;
+  flip: boolean;
+  line1: string;
+  line2: string;
+}
+

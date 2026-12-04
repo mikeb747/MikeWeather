@@ -15,11 +15,50 @@ data class EspSyncOutcome(
     val summary: String
 )
 
+data class DataHostProbeResult(
+    val hostsData: Boolean,
+    val detail: String
+)
+
+data class OledConfigState(
+    val attached: Boolean = true,
+    val mode: String = "all",
+    val autoCycle: Boolean = false,
+    val invert: Boolean = false,
+    val dim: Boolean = false,
+    val rotation: Int = 0,
+    val flip: Boolean = false,
+    val line1: String = "MikeWeather",
+    val line2: String = "ESP-12e Station"
+)
+
 object EspSyncClient {
     const val DATA_URL = "http://192.168.4.1/data"
     const val HISTORY_URL = "http://192.168.4.1/history"
+    const val OLED_URL = "http://192.168.4.1/oled"
 
-    fun syncSinceLastConnection(context: Context, network: Network? = null): EspSyncOutcome {
+    /**
+     * Checks whether the currently active Wi-Fi network actually hosts a valid
+     * ESP-12e JSON response at http://192.168.4.1/data.
+     */
+    fun probeDataHost(network: Network? = null): DataHostProbeResult {
+        return try {
+            val body = httpGet(DATA_URL, network, timeoutMs = 3_000)
+            WeatherData.parse(body)
+            DataHostProbeResult(true, "Hosting $DATA_URL")
+        } catch (e: Exception) {
+            DataHostProbeResult(
+                false,
+                "Current Wi-Fi does not host $DATA_URL (${e.message ?: "unreachable"})"
+            )
+        }
+    }
+
+    fun syncSinceLastConnection(
+        context: Context,
+        network: Network? = null,
+        connectedSsid: String? = null
+    ): EspSyncOutcome {
         val nowMs = System.currentTimeMillis()
         val watermark = WeatherSettings.syncWatermark(context)
 
@@ -70,6 +109,15 @@ object EspSyncClient {
             summary = summary
         )
 
+        if (!connectedSsid.isNullOrBlank()) {
+            WeatherSettings.recordHotspotSync(
+                context = context,
+                ssid = connectedSsid,
+                syncedAtMs = nowMs,
+                addedReadings = totalNew.coerceAtLeast(1)
+            )
+        }
+
         return EspSyncOutcome(
             historyAdded = historyAdded,
             liveAdded = liveAdded,
@@ -78,13 +126,72 @@ object EspSyncClient {
         )
     }
 
-    private fun httpGet(urlString: String, network: Network?): String {
+    fun fetchOledConfig(network: Network? = null): OledConfigState {
+        val body = httpGet(OLED_URL, network, timeoutMs = 4_000)
+        val obj = org.json.JSONObject(body)
+        val flip = obj.optBoolean("flip", false)
+        val rotation = if (obj.has("rotation")) obj.optInt("rotation", 0) else if (flip) 180 else 0
+        return OledConfigState(
+            attached = obj.optBoolean("attached", true),
+            mode = obj.optString("mode", "all"),
+            autoCycle = obj.optBoolean("autoCycle", false),
+            invert = obj.optBoolean("invert", false),
+            dim = obj.optBoolean("dim", false),
+            rotation = rotation,
+            flip = rotation == 180,
+            line1 = obj.optString("line1", "MikeWeather"),
+            line2 = obj.optString("line2", "ESP-12e Station")
+        )
+    }
+
+    fun updateOledConfig(config: OledConfigState, network: Network? = null): OledConfigState {
+        val formBody = buildString {
+            append("mode=").append(java.net.URLEncoder.encode(config.mode, "UTF-8"))
+            append("&autoCycle=").append(if (config.autoCycle) "1" else "0")
+            append("&invert=").append(if (config.invert) "1" else "0")
+            append("&dim=").append(if (config.dim) "1" else "0")
+            append("&rotation=").append(config.rotation)
+            append("&flip=").append(if (config.rotation == 180) "1" else "0")
+            append("&line1=").append(java.net.URLEncoder.encode(config.line1.take(20), "UTF-8"))
+            append("&line2=").append(java.net.URLEncoder.encode(config.line2.take(20), "UTF-8"))
+        }
+        val connection = (network?.openConnection(URL(OLED_URL))
+            ?: URL(OLED_URL).openConnection()) as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.connectTimeout = 5_000
+            connection.readTimeout = 5_000
+            connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            connection.outputStream.use { it.write(formBody.toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            check(code in 200..299) { "ESP8266 returned HTTP $code for $OLED_URL" }
+            val obj = org.json.JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+            val flip = obj.optBoolean("flip", config.rotation == 180)
+            val rotation = if (obj.has("rotation")) obj.optInt("rotation", config.rotation) else if (flip) 180 else 0
+            return OledConfigState(
+                attached = obj.optBoolean("attached", true),
+                mode = obj.optString("mode", config.mode),
+                autoCycle = obj.optBoolean("autoCycle", config.autoCycle),
+                invert = obj.optBoolean("invert", config.invert),
+                dim = obj.optBoolean("dim", config.dim),
+                rotation = rotation,
+                flip = rotation == 180,
+                line1 = obj.optString("line1", config.line1),
+                line2 = obj.optString("line2", config.line2)
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun httpGet(urlString: String, network: Network?, timeoutMs: Int = 8_000): String {
         val connection = (network?.openConnection(URL(urlString))
             ?: URL(urlString).openConnection()) as HttpURLConnection
         try {
             connection.requestMethod = "GET"
-            connection.connectTimeout = 8_000
-            connection.readTimeout = 8_000
+            connection.connectTimeout = timeoutMs
+            connection.readTimeout = timeoutMs
             connection.setRequestProperty("Accept", "application/json")
             val code = connection.responseCode
             check(code in 200..299) { "ESP8266 returned HTTP $code for $urlString" }

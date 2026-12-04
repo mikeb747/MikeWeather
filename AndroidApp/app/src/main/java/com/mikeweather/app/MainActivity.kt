@@ -29,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -78,10 +79,19 @@ import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
     private val samples = mutableStateListOf<WeatherSample>()
+    private val knownHotspots = mutableStateListOf<KnownHotspot>()
+    private var availableHotspotRssi by mutableStateOf<Map<String, Int>>(emptyMap())
+    private var currentWifiHostsData by mutableStateOf<Boolean?>(null)
+    private var dataHostFlagMessage by mutableStateOf<String?>(null)
+    private var showSwitchWifiPrompt by mutableStateOf(false)
+    private var promptDismissedForSession by mutableStateOf(false)
     private var status by mutableStateOf("Ready")
     private var isBusy by mutableStateOf(false)
     private var lastUpdated by mutableStateOf<Long?>(null)
     private var samplingIntervalMinutes by mutableStateOf(15)
+    private var oledConfig by mutableStateOf(OledConfigState())
+    private var oledBusy by mutableStateOf(false)
+    private var oledStatus by mutableStateOf<String?>(null)
     private var connectedNetwork: Network? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private lateinit var connectivityManager: ConnectivityManager
@@ -112,6 +122,7 @@ class MainActivity : ComponentActivity() {
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         samples.addAll(WeatherData.load(this))
+        knownHotspots.addAll(WeatherSettings.knownHotspots(this))
         lastUpdated = samples.lastOrNull()?.timestamp
         WeatherSettings.syncWatermark(this).lastSummary?.let { status = it }
         samplingIntervalMinutes = WeatherSettings.samplingIntervalMinutes(this)
@@ -124,6 +135,21 @@ class MainActivity : ComponentActivity() {
                 ) {
                     WeatherScreen(
                         samples = samples,
+                        knownHotspots = knownHotspots,
+                        availableHotspotRssi = availableHotspotRssi,
+                        currentWifiHostsData = currentWifiHostsData,
+                        dataHostFlagMessage = dataHostFlagMessage,
+                        showSwitchWifiPrompt = showSwitchWifiPrompt,
+                        onDismissSwitchPrompt = {
+                            showSwitchWifiPrompt = false
+                            promptDismissedForSession = true
+                        },
+                        onOpenSwitchPrompt = {
+                            scanNearbyHotspots()
+                            showSwitchWifiPrompt = true
+                        },
+                        onScanHotspots = ::scanNearbyHotspots,
+                        onRemoveHotspot = ::removeKnownHotspot,
                         status = status,
                         busy = isBusy,
                         lastUpdated = lastUpdated,
@@ -136,7 +162,12 @@ class MainActivity : ComponentActivity() {
                         onRefresh = ::refresh,
                         onReload = ::refreshHistory,
                         samplingIntervalMinutes = samplingIntervalMinutes,
-                        onSamplingIntervalChanged = ::changeSamplingInterval
+                        onSamplingIntervalChanged = ::changeSamplingInterval,
+                        oledConfig = oledConfig,
+                        oledBusy = oledBusy,
+                        oledStatus = oledStatus,
+                        onLoadOled = ::loadOledConfig,
+                        onUpdateOled = ::updateOledConfig
                     )
                 }
             }
@@ -146,6 +177,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshHistory()
+        scanNearbyHotspots()
+        probeCurrentWifiForDataHost()
     }
 
     override fun onDestroy() {
@@ -287,6 +320,95 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun scanNearbyHotspots() {
+        val hasPerm = wifiPermissions().all {
+            ContextCompat.checkSelfPermission(this, it) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (!hasPerm) return
+        try {
+            @Suppress("DEPRECATION")
+            val results = wifiManager.scanResults.orEmpty()
+            val map = mutableMapOf<String, Int>()
+            for (result in results) {
+                @Suppress("DEPRECATION")
+                val ssid = result.SSID?.trim().orEmpty()
+                if (ssid.isNotEmpty()) {
+                    val prev = map[ssid]
+                    if (prev == null || result.level > prev) {
+                        map[ssid] = result.level
+                    }
+                }
+            }
+            availableHotspotRssi = map
+        } catch (_: SecurityException) {
+            // Permission revoked
+        }
+    }
+
+    private fun probeCurrentWifiForDataHost() {
+        val network = connectedNetwork
+        lifecycleScope.launch {
+            val probe = withContext(Dispatchers.IO) {
+                EspSyncClient.probeDataHost(network)
+            }
+            currentWifiHostsData = probe.hostsData
+            if (probe.hostsData) {
+                dataHostFlagMessage = null
+                showSwitchWifiPrompt = false
+                promptDismissedForSession = false
+                loadOledConfig()
+            } else {
+                dataHostFlagMessage = "Connected Wi-Fi does not host ${EspSyncClient.DATA_URL}."
+                if (!promptDismissedForSession) {
+                    showSwitchWifiPrompt = true
+                }
+            }
+        }
+    }
+
+    private fun loadOledConfig() {
+        val network = connectedNetwork
+        lifecycleScope.launch {
+            oledBusy = true
+            try {
+                val cfg = withContext(Dispatchers.IO) {
+                    EspSyncClient.fetchOledConfig(network)
+                }
+                oledConfig = cfg
+                oledStatus = if (cfg.attached) "OLED connected · mode: ${cfg.mode}" else "No OLED detected on ESP"
+            } catch (e: Exception) {
+                oledStatus = "Could not read OLED state: ${e.message ?: "unreachable"}"
+            } finally {
+                oledBusy = false
+            }
+        }
+    }
+
+    private fun updateOledConfig(next: OledConfigState) {
+        val network = connectedNetwork
+        lifecycleScope.launch {
+            oledBusy = true
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    EspSyncClient.updateOledConfig(next, network)
+                }
+                oledConfig = updated
+                oledStatus = "OLED updated (${updated.mode}) and saved to EEPROM"
+            } catch (e: Exception) {
+                oledStatus = "Could not update OLED: ${e.message ?: "unreachable"}"
+            } finally {
+                oledBusy = false
+            }
+        }
+    }
+
+    private fun removeKnownHotspot(ssid: String) {
+        WeatherSettings.removeKnownHotspot(this, ssid)
+        knownHotspots.clear()
+        knownHotspots.addAll(WeatherSettings.knownHotspots(this))
+    }
+
     private fun refresh() {
         if (isBusy) return
         isBusy = true
@@ -295,11 +417,22 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val outcome = withContext(Dispatchers.IO) {
-                    EspSyncClient.syncSinceLastConnection(this@MainActivity, network)
+                    EspSyncClient.syncSinceLastConnection(
+                        context = this@MainActivity,
+                        network = network,
+                        connectedSsid = pendingSsid
+                    )
                 }
                 refreshHistory()
+                currentWifiHostsData = true
+                dataHostFlagMessage = null
+                showSwitchWifiPrompt = false
                 status = outcome.summary
+                loadOledConfig()
             } catch (e: Exception) {
+                currentWifiHostsData = false
+                dataHostFlagMessage = "Connected Wi-Fi does not host ${EspSyncClient.DATA_URL}."
+                if (!promptDismissedForSession) showSwitchWifiPrompt = true
                 status = "Sync failed: ${e.message ?: "unknown network or JSON error"}"
             } finally {
                 isBusy = false
@@ -310,9 +443,12 @@ class MainActivity : ComponentActivity() {
     private fun refreshHistory() {
         lifecycleScope.launch(Dispatchers.IO) {
             val stored = WeatherData.load(this@MainActivity)
+            val hotspots = WeatherSettings.knownHotspots(this@MainActivity)
             withContext(Dispatchers.Main) {
                 samples.clear()
                 samples.addAll(stored)
+                knownHotspots.clear()
+                knownHotspots.addAll(hotspots)
                 lastUpdated = stored.lastOrNull()?.timestamp
             }
         }
@@ -359,6 +495,15 @@ private val historyRanges = listOf(
 @Composable
 private fun WeatherScreen(
     samples: List<WeatherSample>,
+    knownHotspots: List<KnownHotspot>,
+    availableHotspotRssi: Map<String, Int>,
+    currentWifiHostsData: Boolean?,
+    dataHostFlagMessage: String?,
+    showSwitchWifiPrompt: Boolean,
+    onDismissSwitchPrompt: () -> Unit,
+    onOpenSwitchPrompt: () -> Unit,
+    onScanHotspots: () -> Unit,
+    onRemoveHotspot: (String) -> Unit,
     status: String,
     busy: Boolean,
     lastUpdated: Long?,
@@ -367,7 +512,12 @@ private fun WeatherScreen(
     onRefresh: () -> Unit,
     onReload: () -> Unit,
     samplingIntervalMinutes: Int,
-    onSamplingIntervalChanged: (Int) -> Unit
+    onSamplingIntervalChanged: (Int) -> Unit,
+    oledConfig: OledConfigState,
+    oledBusy: Boolean,
+    oledStatus: String?,
+    onLoadOled: () -> Unit,
+    onUpdateOled: (OledConfigState) -> Unit
 ) {
     var ssid by androidx.compose.runtime.remember { mutableStateOf("MikeWeather") }
     var password by androidx.compose.runtime.remember { mutableStateOf("") }
@@ -402,6 +552,67 @@ private fun WeatherScreen(
         selectedReading = null
     }
 
+    if (showSwitchWifiPrompt) {
+        AlertDialog(
+            onDismissRequest = onDismissSwitchPrompt,
+            title = { Text("Switch Wi-Fi to Weather Station?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        dataHostFlagMessage
+                            ?: "The current Wi-Fi does not host ${EspSyncClient.DATA_URL}."
+                    )
+                    if (knownHotspots.isNotEmpty()) {
+                        Text("Previously used hotspots:", fontWeight = FontWeight.SemiBold)
+                        knownHotspots.forEach { spot ->
+                            val rssi = availableHotspotRssi[spot.ssid]
+                            val availability = if (rssi != null) "Available ($rssi dBm)" else "Not in range"
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(spot.ssid, fontWeight = FontWeight.Medium)
+                                    Text(availability, style = MaterialTheme.typography.bodySmall)
+                                }
+                                TextButton(onClick = {
+                                    ssid = spot.ssid
+                                    onDismissSwitchPrompt()
+                                    if (password.length in 8..63) {
+                                        onConnect(spot.ssid, password)
+                                        password = ""
+                                    }
+                                }) {
+                                    Text("Select")
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val best = knownHotspots.firstOrNull { availableHotspotRssi.containsKey(it.ssid) }
+                        ?: knownHotspots.firstOrNull()
+                    if (best != null) ssid = best.ssid
+                    onDismissSwitchPrompt()
+                    if (password.length in 8..63) {
+                        onConnect(ssid, password)
+                        password = ""
+                    }
+                }) {
+                    Text("Switch Wi-Fi")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissSwitchPrompt) {
+                    Text("Not now")
+                }
+            }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -411,6 +622,72 @@ private fun WeatherScreen(
     ) {
         Text("DataLogger", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text(status, style = MaterialTheme.typography.bodyMedium)
+
+        if (currentWifiHostsData == false && dataHostFlagMessage != null) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Not connected to a weather station Wi-Fi",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Text(
+                        dataHostFlagMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Button(onClick = onOpenSwitchPrompt) {
+                        Text("Switch Wi-Fi")
+                    }
+                }
+            }
+        }
+
+        Card {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Previously used hotspots", style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = onScanHotspots) {
+                        Text("Scan")
+                    }
+                }
+                if (knownHotspots.isEmpty()) {
+                    Text(
+                        "Connect and sync with an ESP-12e hotspot to save it here.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                } else {
+                    knownHotspots.forEach { spot ->
+                        val rssi = availableHotspotRssi[spot.ssid]
+                        val availableText = if (rssi != null) "Available now ($rssi dBm)" else "Not currently in range"
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(spot.ssid, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "$availableText · ${spot.totalReadingsSynced} readings · ${formatAge(spot.lastSyncedAtMs)}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            TextButton(onClick = { ssid = spot.ssid }) {
+                                Text("Use")
+                            }
+                            TextButton(onClick = { onRemoveHotspot(spot.ssid) }) {
+                                Text("Remove")
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         Card {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -508,6 +785,13 @@ private fun WeatherScreen(
             }
         }
         SensorHealthCard(latest, now, samplingIntervalMinutes)
+        OledControlCard(
+            config = oledConfig,
+            busy = oledBusy,
+            statusMessage = oledStatus,
+            onRefresh = onLoadOled,
+            onUpdate = onUpdateOled
+        )
 
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -596,6 +880,116 @@ private fun SensorHealthCard(
                     Text("●", color = color)
                     Spacer(Modifier.width(8.dp))
                     Text("$name: $state", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OledControlCard(
+    config: OledConfigState,
+    busy: Boolean,
+    statusMessage: String?,
+    onRefresh: () -> Unit,
+    onUpdate: (OledConfigState) -> Unit
+) {
+    var line1 by androidx.compose.runtime.remember(config.line1) { mutableStateOf(config.line1) }
+    var line2 by androidx.compose.runtime.remember(config.line2) { mutableStateOf(config.line2) }
+    val modes = listOf(
+        "all" to "All sensors",
+        "big_temp" to "Big temp",
+        "temp_rh" to "Temp & RH",
+        "pressure" to "Pressure",
+        "custom" to "Custom note",
+        "off" to "Sleep (Off)"
+    )
+
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("OLED display", style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = onRefresh, enabled = !busy) {
+                    Text(if (busy) "Syncing…" else "Read state")
+                }
+            }
+            Text(
+                statusMessage ?: "Choose what appears on the 128×64 OLED attached to the ESP-12e.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                modes.forEach { (id, label) ->
+                    FilterChip(
+                        selected = config.mode == id,
+                        enabled = !busy,
+                        onClick = { onUpdate(config.copy(mode = id, autoCycle = false)) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(0, 90, 180, 270).forEach { deg ->
+                    FilterChip(
+                        selected = config.rotation == deg,
+                        enabled = !busy,
+                        onClick = { onUpdate(config.copy(rotation = deg, flip = deg == 180)) },
+                        label = { Text("$deg°") }
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = config.autoCycle,
+                    enabled = !busy,
+                    onClick = { onUpdate(config.copy(autoCycle = !config.autoCycle)) },
+                    label = { Text("Auto-cycle") }
+                )
+                FilterChip(
+                    selected = config.dim,
+                    enabled = !busy,
+                    onClick = { onUpdate(config.copy(dim = !config.dim)) },
+                    label = { Text("Dim") }
+                )
+                FilterChip(
+                    selected = config.invert,
+                    enabled = !busy,
+                    onClick = { onUpdate(config.copy(invert = !config.invert)) },
+                    label = { Text("Invert") }
+                )
+            }
+            if (config.mode == "custom") {
+                OutlinedTextField(
+                    value = line1,
+                    onValueChange = { line1 = it.take(20) },
+                    label = { Text("OLED line 1 (max 20 chars)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = line2,
+                    onValueChange = { line2 = it.take(20) },
+                    label = { Text("OLED line 2 (max 20 chars)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = { onUpdate(config.copy(mode = "custom", line1 = line1, line2 = line2)) },
+                    enabled = !busy
+                ) {
+                    Text("Send note to OLED")
                 }
             }
         }
