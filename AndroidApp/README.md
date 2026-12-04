@@ -11,12 +11,11 @@ targets Android 10 and newer.
 3. Tap **Enable auto-connect** to register the network with Android's Wi-Fi
    suggestion API. Android may ask you to approve the suggestion.
 
-The app reads `http://192.168.4.1/data`, supports the ESP's nullable numeric
-JSON fields, and calculates `tavg` when the endpoint does not include it.
+The app connects to `http://192.168.4.1/history` (using `?after=<seq>` when supported, or timestamp watermarking otherwise) and `http://192.168.4.1/data` so each time you reconnect to `MikeWeather` Wi-Fi it automatically downloads all missed history readings since your previous connection, deduplicates them, and appends the live snapshot.
 Samples are stored on-device for 60 days. Readings less than 30 days old are
 kept in full; older readings are reduced to the latest sample in each 4-hour
 window. The temperature chart plots T1, T2, T3 and T(avg); the humidity chart
-plots RH1 and RH2; and the pressure chart plots pressure in hPa. All charts can
+plots RH1, RH2, and RH(avg); and the pressure chart plots sea-level pressure in hPa. All charts can
 show 24 hours, 7 days, 30 days, or 60 days. Tap a chart to inspect the nearest
 reading. Period summaries report average, minimum, and maximum values. The app
 also shows sensor freshness and a pressure trend.

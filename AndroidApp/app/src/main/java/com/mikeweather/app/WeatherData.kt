@@ -3,6 +3,7 @@ package com.mikeweather.app
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.abs
 
 data class WeatherSample(
     val timestamp: Long,
@@ -12,12 +13,21 @@ data class WeatherSample(
     val tavg: Double?,
     val h1: Double?,
     val h2: Double?,
-    val pressure: Double?
+    val pressure: Double?,
+    val havg: Double? = null
+)
+
+data class ParsedHistoryBatch(
+    val samples: List<WeatherSample>,
+    val espSeq: Long?,
+    val espUptimeSec: Long?,
+    val intervalSeconds: Long
 )
 
 object WeatherData {
     private const val PREFS = "weather_history"
     private const val SAMPLES = "samples"
+    private const val DEDUP_WINDOW_MS = 120_000L // 2 minutes (history interval is 5 minutes)
 
     fun parse(json: String, timestamp: Long = System.currentTimeMillis()): WeatherSample {
         val obj = JSONObject(json)
@@ -29,11 +39,64 @@ object WeatherData {
             ?: temperatures.takeIf { it.isNotEmpty() }?.average()
         val h1 = obj.numberOrNull("h1")
         val h2 = obj.numberOrNull("h2")
-        val pressure = obj.numberOrNull("pressure")
+        val humidities = listOfNotNull(h1, h2)
+        val havg = humidities.takeIf { it.isNotEmpty() }?.average()
+        val pressure = obj.numberOrNull("sealevel") ?: obj.numberOrNull("pressure")
         require(temperatures.isNotEmpty() || h1 != null || h2 != null || pressure != null) {
             "The response contains no sensor readings."
         }
-        return WeatherSample(timestamp, t1, t2, t3, average, h1, h2, pressure)
+        return WeatherSample(timestamp, t1, t2, t3, average, h1, h2, pressure, havg)
+    }
+
+    /**
+     * Parses the ESP8266 /history JSON payload ({size, interval, since, seq?, up?, t[], p[], h[]})
+     * and filters to readings recorded after [lastSyncedAtMs] so reconnecting to MikeWeather Wi-Fi
+     * downloads only the history missed since the previous connection.
+     */
+    fun parseHistory(
+        json: String,
+        nowMs: Long = System.currentTimeMillis(),
+        lastSyncedAtMs: Long? = null
+    ): ParsedHistoryBatch {
+        val obj = JSONObject(json)
+        val interval = obj.optLong("interval", 300L).coerceAtLeast(1L)
+        val since = obj.optLong("since", 0L).coerceAtLeast(0L)
+        val espSeq = if (obj.has("seq") && !obj.isNull("seq")) obj.optLong("seq") else null
+        val espUptime = if (obj.has("up") && !obj.isNull("up")) obj.optLong("up") else null
+
+        val temps = obj.optJSONArray("t") ?: JSONArray()
+        val pressures = obj.optJSONArray("p") ?: JSONArray()
+        val humidities = obj.optJSONArray("h") ?: JSONArray()
+        val count = maxOf(temps.length(), pressures.length(), humidities.length())
+
+        val cutoffMs = lastSyncedAtMs?.let { it - 15_000L }
+        val result = buildList {
+            for (i in 0 until count) {
+                val tVal = temps.numberOrNull(i)
+                val pVal = pressures.numberOrNull(i)
+                val hVal = humidities.numberOrNull(i)
+                if (tVal == null && pVal == null && hVal == null) continue
+
+                val ageSeconds = (count - 1 - i) * interval + since
+                val sampleTs = nowMs - ageSeconds * 1000L
+                if (cutoffMs != null && sampleTs <= cutoffMs) continue
+
+                add(
+                    WeatherSample(
+                        timestamp = sampleTs,
+                        t1 = null,
+                        t2 = null,
+                        t3 = null,
+                        tavg = tVal,
+                        h1 = null,
+                        h2 = null,
+                        pressure = pVal,
+                        havg = hVal
+                    )
+                )
+            }
+        }
+        return ParsedHistoryBatch(result, espSeq, espUptime, interval)
     }
 
     fun load(context: Context): List<WeatherSample> {
@@ -43,6 +106,10 @@ object WeatherData {
         return buildList(array.length()) {
             for (i in 0 until array.length()) {
                 val item = array.getJSONObject(i)
+                val h1 = item.numberOrNull("h1")
+                val h2 = item.numberOrNull("h2")
+                val havg = item.numberOrNull("havg")
+                    ?: listOfNotNull(h1, h2).takeIf { it.isNotEmpty() }?.average()
                 add(
                     WeatherSample(
                         timestamp = item.getLong("timestamp"),
@@ -50,9 +117,10 @@ object WeatherData {
                         t2 = item.numberOrNull("t2"),
                         t3 = item.numberOrNull("t3"),
                         tavg = item.numberOrNull("tavg"),
-                        h1 = item.numberOrNull("h1"),
-                        h2 = item.numberOrNull("h2"),
-                        pressure = item.numberOrNull("pressure")
+                        h1 = h1,
+                        h2 = h2,
+                        pressure = item.numberOrNull("pressure"),
+                        havg = havg
                     )
                 )
             }
@@ -60,7 +128,38 @@ object WeatherData {
     }
 
     fun append(context: Context, sample: WeatherSample) {
-        val history = WeatherHistoryPolicy.retain(load(context) + sample, System.currentTimeMillis())
+        mergeAll(context, listOf(sample))
+    }
+
+    /**
+     * Merges a batch of downloaded history + live samples into stored history,
+     * deduplicating points within [DEDUP_WINDOW_MS] while preferring richer live readings.
+     * Returns the number of newly added readings.
+     */
+    fun mergeAll(context: Context, incoming: List<WeatherSample>, nowMs: Long = System.currentTimeMillis()): Int {
+        if (incoming.isEmpty()) return 0
+        val existing = load(context).toMutableList()
+        var addedCount = 0
+
+        for (candidate in incoming.sortedBy { it.timestamp }) {
+            val matchIndex = existing.indexOfFirst { abs(it.timestamp - candidate.timestamp) <= DEDUP_WINDOW_MS }
+            if (matchIndex >= 0) {
+                val current = existing[matchIndex]
+                if (candidate.detailScore() > current.detailScore()) {
+                    existing[matchIndex] = candidate
+                }
+            } else {
+                existing.add(candidate)
+                addedCount++
+            }
+        }
+
+        val retained = WeatherHistoryPolicy.retain(existing, nowMs)
+        saveAll(context, retained)
+        return addedCount
+    }
+
+    private fun saveAll(context: Context, history: List<WeatherSample>) {
         val array = JSONArray()
         history.forEach { item ->
             val encoded = JSONObject().put("timestamp", item.timestamp)
@@ -71,6 +170,7 @@ object WeatherData {
             encoded.putNullable("h1", item.h1)
             encoded.putNullable("h2", item.h2)
             encoded.putNullable("pressure", item.pressure)
+            encoded.putNullable("havg", item.havg)
             array.put(encoded)
         }
         check(
@@ -81,9 +181,27 @@ object WeatherData {
         ) { "Could not save weather history." }
     }
 
+    private fun WeatherSample.detailScore(): Int {
+        var score = 0
+        if (t1 != null) score += 2
+        if (t2 != null) score += 2
+        if (t3 != null) score += 2
+        if (h1 != null) score += 2
+        if (h2 != null) score += 2
+        if (tavg != null) score += 1
+        if (havg != null) score += 1
+        if (pressure != null) score += 1
+        return score
+    }
+
     private fun JSONObject.numberOrNull(key: String): Double? {
         if (!has(key) || isNull(key)) return null
         return optDouble(key).takeIf { it.isFinite() }
+    }
+
+    private fun JSONArray.numberOrNull(index: Int): Double? {
+        if (index >= length() || isNull(index)) return null
+        return optDouble(index).takeIf { it.isFinite() }
     }
 
     private fun JSONObject.putNullable(key: String, value: Double?) {

@@ -6,3 +6,8 @@ AndroidApp/local.properties
 
 # Android Studio
 AndroidApp/.idea/
+
+# Node.js / Vite
+node_modules/
+dist/
+

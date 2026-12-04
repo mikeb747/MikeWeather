@@ -63,6 +63,7 @@ int16_t histP[HIST_SIZE];   // sea-level pressure, hPa x10
 int16_t histH[HIST_SIZE];   // average relative humidity, % x10
 int histHead = 0;           // next slot to write
 int histCount = 0;          // slots in use
+uint32_t histSeq = 0;       // monotonic count of history samples recorded since boot
 unsigned long lastHist = 0;
 
 // ---------------- Helpers ----------------
@@ -103,28 +104,48 @@ void handleData() {
 }
 
 // Oldest sample first. "since" = seconds since the newest sample was taken.
+// Optional query param ?after=<seq> returns only samples recorded after <seq>.
 void handleHistory() {
+  uint32_t afterSeq = 0;
+  if (server.hasArg("after")) {
+    afterSeq = strtoul(server.arg("after").c_str(), nullptr, 10);
+  }
+
+  uint32_t oldestSeq = (histSeq >= (uint32_t)histCount) ? (histSeq - (uint32_t)histCount + 1) : 1;
+  int startOffset = 0;
+  if (afterSeq > 0 && afterSeq <= histSeq) {
+    if (afterSeq >= histSeq) {
+      startOffset = histCount;
+    } else if (afterSeq >= oldestSeq) {
+      startOffset = (int)(afterSeq - oldestSeq + 1);
+    }
+  }
+  int sendCount = histCount - startOffset;
+
   String json;
-  json.reserve(histCount * 21 + 160);
+  json.reserve(sendCount * 21 + 220);
   json = "{\"size\":" + String(HIST_SIZE);
   json += ",\"interval\":" + String(HIST_INTERVAL / 1000);
   json += ",\"since\":" + String((millis() - lastHist) / 1000);
+  json += ",\"seq\":" + String(histSeq);
+  json += ",\"oldestSeq\":" + String(histCount > 0 ? oldestSeq : 0);
+  json += ",\"up\":" + String(millis() / 1000);
 
   int oldest = (histHead - histCount + HIST_SIZE) % HIST_SIZE;
 
   json += ",\"t\":[";
-  for (int i = 0; i < histCount; i++) {
-    if (i) json += ",";
+  for (int i = startOffset; i < histCount; i++) {
+    if (i > startOffset) json += ",";
     json += histNum(histT[(oldest + i) % HIST_SIZE]);
   }
   json += "],\"p\":[";
-  for (int i = 0; i < histCount; i++) {
-    if (i) json += ",";
+  for (int i = startOffset; i < histCount; i++) {
+    if (i > startOffset) json += ",";
     json += histNum(histP[(oldest + i) % HIST_SIZE]);
   }
   json += "],\"h\":[";
-  for (int i = 0; i < histCount; i++) {
-    if (i) json += ",";
+  for (int i = startOffset; i < histCount; i++) {
+    if (i > startOffset) json += ",";
     json += histNum(histH[(oldest + i) % HIST_SIZE]);
   }
   json += "]}";
@@ -209,6 +230,7 @@ void recordHistory() {
   histH[histHead] = isnan(hAvg)     ? NO_DATA : (int16_t)lroundf(hAvg * 10);
   histHead = (histHead + 1) % HIST_SIZE;
   if (histCount < HIST_SIZE) histCount++;
+  histSeq++;
 }
 
 // ---------------- Display ----------------

@@ -70,8 +70,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
-import java.net.URL
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -115,6 +113,7 @@ class MainActivity : ComponentActivity() {
         wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         samples.addAll(WeatherData.load(this))
         lastUpdated = samples.lastOrNull()?.timestamp
+        WeatherSettings.syncWatermark(this).lastSummary?.let { status = it }
         samplingIntervalMinutes = WeatherSettings.samplingIntervalMinutes(this)
         scheduleBackgroundFetch(samplingIntervalMinutes)
         setContent {
@@ -221,7 +220,7 @@ class MainActivity : ComponentActivity() {
                 override fun onAvailable(network: Network) {
                     connectedNetwork = network
                     runOnUiThread {
-                        status = "Connected to $pendingSsid"
+                        status = "Connected to $pendingSsid · downloading missed history…"
                         refresh()
                     }
                 }
@@ -291,35 +290,20 @@ class MainActivity : ComponentActivity() {
     private fun refresh() {
         if (isBusy) return
         isBusy = true
-        status = "Fetching latest readings…"
+        status = "Syncing history since last connection…"
         val network = connectedNetwork
         lifecycleScope.launch {
             try {
-                val sample = withContext(Dispatchers.IO) { fetchWeather(network) }
-                withContext(Dispatchers.IO) { WeatherData.append(this@MainActivity, sample) }
+                val outcome = withContext(Dispatchers.IO) {
+                    EspSyncClient.syncSinceLastConnection(this@MainActivity, network)
+                }
                 refreshHistory()
-                status = "Live data received"
+                status = outcome.summary
             } catch (e: Exception) {
-                status = "Refresh failed: ${e.message ?: "unknown network or JSON error"}"
+                status = "Sync failed: ${e.message ?: "unknown network or JSON error"}"
             } finally {
                 isBusy = false
             }
-        }
-    }
-
-    private fun fetchWeather(network: Network?): WeatherSample {
-        val connection = (network?.openConnection(URL(WeatherWorker.DATA_URL))
-            ?: URL(WeatherWorker.DATA_URL).openConnection()) as HttpURLConnection
-        try {
-            connection.requestMethod = "GET"
-            connection.connectTimeout = 8_000
-            connection.readTimeout = 8_000
-            connection.setRequestProperty("Accept", "application/json")
-            val code = connection.responseCode
-            check(code in 200..299) { "ESP8266 returned HTTP $code" }
-            return WeatherData.parse(connection.inputStream.bufferedReader().use { it.readText() })
-        } finally {
-            connection.disconnect()
         }
     }
 
@@ -404,7 +388,8 @@ private fun WeatherScreen(
     )
     val humiditySeries = listOf(
         ChartSeries("RH1", Color(0xFF1C7ED6)) { it.h1 },
-        ChartSeries("RH2", Color(0xFFE64980)) { it.h2 }
+        ChartSeries("RH2", Color(0xFFE64980)) { it.h2 },
+        ChartSeries("RH(avg)", Color(0xFF0CA678)) { it.havg }
     )
 
     LaunchedEffect(onReload) {

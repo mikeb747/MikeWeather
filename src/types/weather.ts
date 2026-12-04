@@ -1,0 +1,82 @@
+export interface EspDataPayload {
+  t1: number | null;
+  t2: number | null;
+  t3: number | null;
+  tavg: number | null;
+  tn: number;
+  h1: number | null;
+  h2: number | null;
+  pressure: number | null;
+  sealevel: number | null;
+  up: number;
+}
+
+export interface EspHistoryPayload {
+  size: number;
+  interval: number;
+  since: number;
+  seq?: number;
+  oldestSeq?: number;
+  up?: number;
+  t: Array<number | null>;
+  p: Array<number | null>;
+  h?: Array<number | null>;
+}
+
+export interface WeatherSample {
+  timestamp: number;
+  t1: number | null;
+  t2: number | null;
+  t3: number | null;
+  tavg: number | null;
+  h1: number | null;
+  h2: number | null;
+  havg: number | null;
+  pressure: number | null;
+  sealevel: number | null;
+  source: 'history' | 'live';
+  seq?: number;
+}
+
+export interface SyncWatermark {
+  lastSyncedAtMs: number | null;
+  lastEspSeq: number | null;
+  lastEspUptimeSec: number | null;
+  espRebootDetected: boolean;
+}
+
+export interface SyncSession {
+  id: string;
+  syncedAtMs: number;
+  timeAwaySec: number | null;
+  endpoint: string;
+  queryPath: string;
+  mode: 'incremental' | 'full-catchup' | 'reboot-recovery';
+  fetchedCount: number;
+  addedCount: number;
+  duplicatesSkipped: number;
+  fromSeq: number | null;
+  toSeq: number | null;
+  windowStartMs: number | null;
+  windowEndMs: number | null;
+}
+
+export type StationMode = 'simulator' | 'esp-wifi';
+
+export type HistoryRangeKey = '24h' | '7d' | '30d' | '60d';
+
+export interface RangeOption {
+  key: HistoryRangeKey;
+  label: string;
+  days: number;
+}
+
+export interface ReadingSummary {
+  label: string;
+  unit: string;
+  decimals: number;
+  avg: number;
+  min: number;
+  max: number;
+  count: number;
+}

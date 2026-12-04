@@ -1,0 +1,5 @@
+{
+  "name": "MikeWeather",
+  "description": "Local web dashboard and simulated ESP8266 weather station server displaying live temperature, relative humidity, sea-level pressure, and 24-hour history charts.",
+  "requestFramePermissions": []
+}
