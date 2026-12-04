@@ -147,7 +147,7 @@ object WeatherSettings {
         val clamped = meters.coerceIn(-500.0, 9000.0)
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
             .edit()
-            .putString(ALTITUDE_METERS_KEY, "%.1f".format(clamped))
+            .putString(ALTITUDE_METERS_KEY, "%.1f".format(java.util.Locale.US, clamped))
             .commit()
     }
 

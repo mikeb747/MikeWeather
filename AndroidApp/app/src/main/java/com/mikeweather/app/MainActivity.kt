@@ -1124,8 +1124,9 @@ private fun StationConfigCard(
     onToggleUseGps: (Boolean) -> Unit
 ) {
     var altitudeText by androidx.compose.runtime.remember(savedAltitudeMeters) {
-        mutableStateOf("%.1f".format(savedAltitudeMeters))
+        mutableStateOf("%.1f".format(java.util.Locale.US, savedAltitudeMeters))
     }
+    val parsedAltitude = altitudeText.trim().replace(',', '.').toDoubleOrNull()
 
     Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1159,9 +1160,9 @@ private fun StationConfigCard(
             ) {
                 Button(
                     onClick = {
-                        altitudeText.toDoubleOrNull()?.let(onSaveManualAltitude)
+                        parsedAltitude?.let(onSaveManualAltitude)
                     },
-                    enabled = !busy && altitudeText.toDoubleOrNull() != null
+                    enabled = !busy && parsedAltitude != null
                 ) {
                     Text("Save & sync")
                 }
