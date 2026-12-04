@@ -1,0 +1,906 @@
+package com.mikeweather.app
+
+import android.Manifest
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiManager
+import android.net.wifi.WifiNetworkSuggestion
+import android.net.wifi.WifiNetworkSpecifier
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+class MainActivity : ComponentActivity() {
+    private val samples = mutableStateListOf<WeatherSample>()
+    private var status by mutableStateOf("Ready")
+    private var isBusy by mutableStateOf(false)
+    private var lastUpdated by mutableStateOf<Long?>(null)
+    private var samplingIntervalMinutes by mutableStateOf(15)
+    private var connectedNetwork: Network? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private lateinit var connectivityManager: ConnectivityManager
+    private lateinit var wifiManager: WifiManager
+    private var pendingSsid = "MikeWeather"
+    private var pendingPassword = ""
+    private var permissionAction: (() -> Unit)? = null
+
+    private val permissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+            val action = permissionAction
+            permissionAction = null
+            val permissionGranted = if (Build.VERSION.SDK_INT >= 33) {
+                results[Manifest.permission.NEARBY_WIFI_DEVICES] == true
+            } else {
+                results[Manifest.permission.ACCESS_FINE_LOCATION] == true &&
+                    results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+            }
+            if (permissionGranted) action?.invoke()
+            else {
+                pendingPassword = ""
+                status = "Allow nearby Wi-Fi access to use MikeWeather."
+            }
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        samples.addAll(WeatherData.load(this))
+        lastUpdated = samples.lastOrNull()?.timestamp
+        samplingIntervalMinutes = WeatherSettings.samplingIntervalMinutes(this)
+        scheduleBackgroundFetch(samplingIntervalMinutes)
+        setContent {
+            MaterialTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    WeatherScreen(
+                        samples = samples,
+                        status = status,
+                        busy = isBusy,
+                        lastUpdated = lastUpdated,
+                        onConnect = { ssid, password ->
+                            connectToEsp(ssid, password)
+                        },
+                        onSuggest = { ssid, password ->
+                            enableAutoConnect(ssid, password)
+                        },
+                        onRefresh = ::refresh,
+                        onReload = ::refreshHistory,
+                        samplingIntervalMinutes = samplingIntervalMinutes,
+                        onSamplingIntervalChanged = ::changeSamplingInterval
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshHistory()
+    }
+
+    override fun onDestroy() {
+        networkCallback?.let {
+            connectivityManager.unregisterNetworkCallback(it)
+        }
+        networkCallback = null
+        connectedNetwork = null
+        super.onDestroy()
+    }
+
+    private fun scheduleBackgroundFetch(intervalMinutes: Int) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val request = PeriodicWorkRequestBuilder<WeatherWorker>(intervalMinutes.toLong(), TimeUnit.MINUTES)
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            WeatherWorker.WORK_NAME,
+            ExistingPeriodicWorkPolicy.UPDATE,
+            request
+        )
+    }
+
+    private fun changeSamplingInterval(minutes: Int) {
+        try {
+            WeatherSettings.saveSamplingIntervalMinutes(this, minutes)
+            samplingIntervalMinutes = minutes
+            scheduleBackgroundFetch(minutes)
+            status = "Background interval set to ${formatInterval(minutes)}."
+        } catch (e: Exception) {
+            status = "Could not update the background interval: ${e.message ?: "unknown error"}"
+        }
+    }
+
+    private fun connectToEsp(ssid: String, password: String) {
+        if (!validWifiCredentials(ssid, password)) {
+            return
+        }
+        pendingSsid = ssid.trim()
+        pendingPassword = password
+        val permissions = wifiPermissions()
+        if (permissions.any {
+                ContextCompat.checkSelfPermission(this, it) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+        ) {
+            permissionAction = ::requestEspNetwork
+            permissionLauncher.launch(permissions)
+        } else {
+            requestEspNetwork()
+        }
+    }
+
+    private fun requestEspNetwork() {
+        try {
+            networkCallback?.let {
+                connectivityManager.unregisterNetworkCallback(it)
+                networkCallback = null
+            }
+            val specifier = WifiNetworkSpecifier.Builder()
+                .setSsid(pendingSsid)
+                .setWpa2Passphrase(pendingPassword)
+                .build()
+            pendingPassword = ""
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .setNetworkSpecifier(specifier)
+                .build()
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    connectedNetwork = network
+                    runOnUiThread {
+                        status = "Connected to $pendingSsid"
+                        refresh()
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    if (connectedNetwork == network) connectedNetwork = null
+                    runOnUiThread { status = "Wi-Fi disconnected" }
+                }
+
+                override fun onUnavailable() {
+                    runOnUiThread { status = "Connection was not approved or the ESP is out of range." }
+                }
+            }
+            networkCallback = callback
+            status = "Approve the Android Wi-Fi connection prompt."
+            connectivityManager.requestNetwork(request, callback, 30_000)
+        } catch (e: Exception) {
+            pendingPassword = ""
+            status = "Could not request the Wi-Fi connection: ${e.message ?: "unknown error"}"
+        }
+    }
+
+    private fun enableAutoConnect(ssid: String, password: String) {
+        if (!validWifiCredentials(ssid, password)) {
+            return
+        }
+        pendingSsid = ssid.trim()
+        pendingPassword = password
+        val permissions = wifiPermissions()
+        if (permissions.any {
+                ContextCompat.checkSelfPermission(this, it) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+        ) {
+            permissionAction = ::addAutoConnectSuggestion
+            permissionLauncher.launch(permissions)
+        } else {
+            addAutoConnectSuggestion()
+        }
+    }
+
+    private fun addAutoConnectSuggestion() {
+        try {
+            val builder = WifiNetworkSuggestion.Builder()
+                .setSsid(pendingSsid)
+                .setWpa2Passphrase(pendingPassword)
+                .setIsAppInteractionRequired(false)
+            if (Build.VERSION.SDK_INT >= 30) {
+                builder.setIsInitialAutojoinEnabled(true)
+            }
+            val suggestion = builder.build()
+            pendingPassword = ""
+            val result = wifiManager.addNetworkSuggestions(listOf(suggestion))
+            status = when (result) {
+                WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS ->
+                    "Auto-connect request added. Approve the Android Wi-Fi suggestion if prompted."
+                WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_DUPLICATE ->
+                    "MikeWeather is already registered for auto-connect."
+                else -> "Android rejected the Wi-Fi suggestion (code $result)."
+            }
+        } catch (e: Exception) {
+            pendingPassword = ""
+            status = "Could not register Wi-Fi auto-connect: ${e.message ?: "unknown error"}"
+        }
+    }
+
+    private fun refresh() {
+        if (isBusy) return
+        isBusy = true
+        status = "Fetching latest readings…"
+        val network = connectedNetwork
+        lifecycleScope.launch {
+            try {
+                val sample = withContext(Dispatchers.IO) { fetchWeather(network) }
+                withContext(Dispatchers.IO) { WeatherData.append(this@MainActivity, sample) }
+                refreshHistory()
+                status = "Live data received"
+            } catch (e: Exception) {
+                status = "Refresh failed: ${e.message ?: "unknown network or JSON error"}"
+            } finally {
+                isBusy = false
+            }
+        }
+    }
+
+    private fun fetchWeather(network: Network?): WeatherSample {
+        val connection = (network?.openConnection(URL(WeatherWorker.DATA_URL))
+            ?: URL(WeatherWorker.DATA_URL).openConnection()) as HttpURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 8_000
+            connection.readTimeout = 8_000
+            connection.setRequestProperty("Accept", "application/json")
+            val code = connection.responseCode
+            check(code in 200..299) { "ESP8266 returned HTTP $code" }
+            return WeatherData.parse(connection.inputStream.bufferedReader().use { it.readText() })
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun refreshHistory() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val stored = WeatherData.load(this@MainActivity)
+            withContext(Dispatchers.Main) {
+                samples.clear()
+                samples.addAll(stored)
+                lastUpdated = stored.lastOrNull()?.timestamp
+            }
+        }
+    }
+
+    private fun validWifiCredentials(ssid: String, password: String): Boolean {
+        if (ssid.isBlank() || ssid.length > 32) {
+            status = "Enter a Wi-Fi name between 1 and 32 characters."
+            return false
+        }
+        if (password.length !in 8..63) {
+            status = "Enter the WPA2 password (8 to 63 characters)."
+            return false
+        }
+        return true
+    }
+
+    private fun wifiPermissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= 33) {
+            arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+        } else {
+            arrayOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            )
+        }
+}
+
+private data class ChartSeries(
+    val label: String,
+    val color: Color,
+    val value: (WeatherSample) -> Double?
+)
+
+private data class HistoryRange(val days: Int, val label: String)
+
+private val historyRanges = listOf(
+    HistoryRange(1, "24 hours"),
+    HistoryRange(7, "7 days"),
+    HistoryRange(30, "30 days"),
+    HistoryRange(60, "60 days")
+)
+
+@Composable
+private fun WeatherScreen(
+    samples: List<WeatherSample>,
+    status: String,
+    busy: Boolean,
+    lastUpdated: Long?,
+    onConnect: (String, String) -> Unit,
+    onSuggest: (String, String) -> Unit,
+    onRefresh: () -> Unit,
+    onReload: () -> Unit,
+    samplingIntervalMinutes: Int,
+    onSamplingIntervalChanged: (Int) -> Unit
+) {
+    var ssid by androidx.compose.runtime.remember { mutableStateOf("MikeWeather") }
+    var password by androidx.compose.runtime.remember { mutableStateOf("") }
+    var passwordVisible by androidx.compose.runtime.remember { mutableStateOf(false) }
+    var historyRange by androidx.compose.runtime.remember { mutableStateOf(historyRanges.first()) }
+    var selectedReading by androidx.compose.runtime.remember { mutableStateOf<WeatherSample?>(null) }
+    val latest = samples.lastOrNull()
+    val now = System.currentTimeMillis()
+    val rangeStart = now - TimeUnit.DAYS.toMillis(historyRange.days.toLong())
+    val visible = samples.filter {
+        it.timestamp in rangeStart..now
+    }
+    val temperatureSeries = listOf(
+        ChartSeries("T1", Color(0xFFE8590C)) { it.t1 },
+        ChartSeries("T2", Color(0xFF1971C2)) { it.t2 },
+        ChartSeries("T3", Color(0xFF7048E8)) { it.t3 },
+        ChartSeries("T(avg)", Color(0xFF2F9E44)) { it.tavg }
+    )
+    val humiditySeries = listOf(
+        ChartSeries("RH1", Color(0xFF1C7ED6)) { it.h1 },
+        ChartSeries("RH2", Color(0xFFE64980)) { it.h2 }
+    )
+
+    LaunchedEffect(onReload) {
+        while (true) {
+            delay(60_000)
+            onReload()
+        }
+    }
+    LaunchedEffect(historyRange) {
+        selectedReading = null
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("DataLogger", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text(status, style = MaterialTheme.typography.bodyMedium)
+
+        Card {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Wi-Fi connection", style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(
+                    value = ssid,
+                    onValueChange = { ssid = it },
+                    label = { Text("Wi-Fi name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Wi-Fi password") },
+                    singleLine = true,
+                    visualTransformation = if (passwordVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        TextButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Text(if (passwordVisible) "Hide" else "Show")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        onConnect(ssid, password)
+                        password = ""
+                    }) {
+                        Text("Connect")
+                    }
+                    OutlinedButton(onClick = {
+                        onSuggest(ssid, password)
+                        password = ""
+                    }) {
+                        Text("Enable auto-connect")
+                    }
+                }
+                Text(
+                    "Android asks permission before connecting. Auto-connect is managed by Android; " +
+                        "background readings are attempted every ${formatInterval(samplingIntervalMinutes)} " +
+                        "when the ESP Wi-Fi is reachable.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+
+        Card {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Background interval", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Android's minimum periodic interval is 15 minutes; actual runs may be delayed by battery settings.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    WeatherSettings.samplingIntervalsMinutes.forEach { interval ->
+                        FilterChip(
+                            selected = interval == samplingIntervalMinutes,
+                            onClick = { onSamplingIntervalChanged(interval) },
+                            label = { Text(formatInterval(interval)) }
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onRefresh, enabled = !busy) {
+                Text(if (busy) "Refreshing…" else "Refresh now")
+            }
+            Text(
+                text = lastUpdated?.let { "Updated ${formatAge(it)}" } ?: "No readings yet",
+                modifier = Modifier.padding(top = 12.dp),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+            Column(Modifier.padding(16.dp)) {
+                Text("Current readings", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                Text("T1  ${latest?.t1.display(1)} °C     T2  ${latest?.t2.display(1)} °C")
+                Text("T3  ${latest?.t3.display(1)} °C     T(avg)  ${latest?.tavg.display(1)} °C")
+                Text("RH1  ${latest?.h1.display(0)} %       RH2  ${latest?.h2.display(0)} %")
+                Text("Pressure  ${latest?.pressure.display(1)} hPa")
+                Text("Pressure trend  ${pressureTrend(samples, now, samplingIntervalMinutes)}")
+            }
+        }
+        SensorHealthCard(latest, now, samplingIntervalMinutes)
+
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            historyRanges.forEach { range ->
+                FilterChip(
+                    selected = range == historyRange,
+                    onClick = { historyRange = range },
+                    label = { Text(range.label) }
+                )
+            }
+        }
+
+        Text("Tap a graph to inspect its nearest reading.", style = MaterialTheme.typography.bodySmall)
+        ChartCard(
+            "Temperature · ${historyRange.label}",
+            visible,
+            temperatureSeries,
+            rangeStart,
+            now,
+            selectedReading?.timestamp,
+            onSampleSelected = { selectedReading = it }
+        )
+        ChartCard(
+            "Relative humidity · ${historyRange.label}",
+            visible,
+            humiditySeries,
+            rangeStart,
+            now,
+            selectedReading?.timestamp,
+            humidity = true,
+            onSampleSelected = { selectedReading = it }
+        )
+        ChartCard(
+            "Pressure · ${historyRange.label}",
+            visible,
+            listOf(ChartSeries("Pressure", Color(0xFF7048E8)) { it.pressure }),
+            rangeStart,
+            now,
+            selectedReading?.timestamp,
+            onSampleSelected = { selectedReading = it }
+        )
+        selectedReading?.let { SelectedReadingCard(it) }
+        RangeSummaryCard(visible, temperatureSeries + humiditySeries + ChartSeries("Pressure", Color(0xFF7048E8)) { it.pressure })
+        Text(
+            "${samples.size} readings stored on this device for up to 60 days; " +
+                "readings older than 30 days are kept at 4-hour intervals.",
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
+}
+
+@Composable
+private fun SensorHealthCard(
+    sample: WeatherSample?,
+    now: Long,
+    samplingIntervalMinutes: Int
+) {
+    val staleAfter = maxOf(
+        TimeUnit.MINUTES.toMillis(45),
+        TimeUnit.MINUTES.toMillis(samplingIntervalMinutes.toLong()) * 2
+    )
+    val stale = sample?.let { now - it.timestamp > staleAfter } ?: false
+    val sensors = listOf(
+        Triple("DHT11 · Sensor 1", sample?.let { it.t1 != null && it.h1 != null } == true, stale),
+        Triple("DHT11 · Sensor 2", sample?.let { it.t2 != null && it.h2 != null } == true, stale),
+        Triple("BMP180", sample?.let { it.t3 != null && it.pressure != null } == true, stale)
+    )
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Sensor health", style = MaterialTheme.typography.titleMedium)
+            sensors.forEach { (name, hasReading, isStale) ->
+                val color = when {
+                    sample == null || !hasReading -> MaterialTheme.colorScheme.error
+                    isStale -> Color(0xFFE09F00)
+                    else -> Color(0xFF2F9E44)
+                }
+                val state = when {
+                    sample == null -> "No data"
+                    isStale -> "Stale · ${formatAge(sample.timestamp)}"
+                    hasReading -> "OK"
+                    else -> "No reading"
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("●", color = color)
+                    Spacer(Modifier.width(8.dp))
+                    Text("$name: $state", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectedReadingCard(sample: WeatherSample) {
+    val formatter = DateTimeFormatter.ofPattern("MMM d, yyyy · HH:mm")
+        .withZone(ZoneId.systemDefault())
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Selected reading", style = MaterialTheme.typography.titleMedium)
+            Text(formatter.format(Instant.ofEpochMilli(sample.timestamp)))
+            Text(
+                "T1 ${sample.t1.display(1)} °C · T2 ${sample.t2.display(1)} °C · " +
+                    "T3 ${sample.t3.display(1)} °C · T(avg) ${sample.tavg.display(1)} °C"
+            )
+            Text("RH1 ${sample.h1.display(0)} % · RH2 ${sample.h2.display(0)} %")
+            Text("Pressure ${sample.pressure.display(1)} hPa")
+        }
+    }
+}
+
+private data class ReadingSummary(
+    val average: Double,
+    val minimum: Double,
+    val maximum: Double
+)
+
+private fun summarize(
+    samples: List<WeatherSample>,
+    value: (WeatherSample) -> Double?
+): ReadingSummary? {
+    val values = samples.mapNotNull(value)
+    if (values.isEmpty()) return null
+    val minimum = values.minOrNull() ?: return null
+    val maximum = values.maxOrNull() ?: return null
+    return ReadingSummary(
+        average = values.average(),
+        minimum = minimum,
+        maximum = maximum
+    )
+}
+
+@Composable
+private fun RangeSummaryCard(samples: List<WeatherSample>, series: List<ChartSeries>) {
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Range summary", style = MaterialTheme.typography.titleMedium)
+            if (samples.isEmpty()) {
+                Text("No readings in this time range.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                series.forEach { metric ->
+                    val stats = summarize(samples, metric.value)
+                    if (stats != null) {
+                        val decimals = if (metric.label.startsWith("RH")) 0 else 1
+                        Text(
+                            "${metric.label} · avg ${stats.average.display(decimals)} · " +
+                                "min ${stats.minimum.display(decimals)} · max ${stats.maximum.display(decimals)}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun pressureTrend(
+    samples: List<WeatherSample>,
+    now: Long,
+    samplingIntervalMinutes: Int
+): String {
+    val expectedInterval = TimeUnit.MINUTES.toMillis(samplingIntervalMinutes.toLong())
+    val minimumSpan = maxOf(TimeUnit.HOURS.toMillis(1), expectedInterval)
+    val lookback = minimumSpan * 3
+    val staleAfter = maxOf(TimeUnit.MINUTES.toMillis(45), expectedInterval * 2)
+    val recent = samples
+        .filter {
+            it.pressure != null &&
+                it.timestamp >= now - lookback &&
+                it.timestamp <= now
+        }
+        .mapNotNull { sample -> sample.pressure?.let { sample.timestamp to it } }
+        .sortedBy { it.first }
+    val latest = recent.lastOrNull() ?: return "Waiting for data"
+    if (now - latest.first > staleAfter) return "Stale"
+    val oldest = recent.firstOrNull {
+        latest.first - it.first >= minimumSpan
+    } ?: return "Collecting trend data"
+    val elapsed = latest.first - oldest.first
+    val rate = (latest.second - oldest.second) *
+        TimeUnit.HOURS.toMillis(3).toDouble() / elapsed
+    val direction = when {
+        rate > 1.0 -> "↗ Rising"
+        rate < -1.0 -> "↘ Falling"
+        else -> "→ Steady"
+    }
+    return "$direction · ${if (rate > 0) "+" else ""}${rate.display(1)} hPa/3h"
+}
+
+private fun formatInterval(minutes: Int): String = when {
+    minutes < 60 -> "$minutes min"
+    minutes % 60 == 0 -> "${minutes / 60} h"
+    else -> "$minutes min"
+}
+
+@Composable
+private fun ChartCard(
+    title: String,
+    samples: List<WeatherSample>,
+    series: List<ChartSeries>,
+    rangeStart: Long,
+    rangeEnd: Long,
+    selectedTimestamp: Long?,
+    onSampleSelected: (WeatherSample) -> Unit,
+    humidity: Boolean = false
+) {
+    Card {
+        Column(Modifier.padding(16.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            WeatherChart(
+                samples,
+                series,
+                rangeStart,
+                rangeEnd,
+                selectedTimestamp,
+                onSampleSelected,
+                humidity
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                series.forEach { item ->
+                    Row {
+                        Text("●", color = item.color)
+                        Spacer(Modifier.width(4.dp))
+                        Text(item.label, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeatherChart(
+    samples: List<WeatherSample>,
+    series: List<ChartSeries>,
+    rangeStart: Long,
+    rangeEnd: Long,
+    selectedTimestamp: Long?,
+    onSampleSelected: (WeatherSample) -> Unit,
+    humidity: Boolean
+) {
+    val grid = MaterialTheme.colorScheme.outlineVariant
+    val label = MaterialTheme.colorScheme.onSurfaceVariant
+    val selectedColor = MaterialTheme.colorScheme.primary
+    val density = LocalDensity.current
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(210.dp)
+            .pointerInput(samples, rangeStart, rangeEnd) {
+                detectTapGestures { offset ->
+                    val left = with(density) { 44.dp.toPx() }
+                    val right = with(density) { 10.dp.toPx() }
+                    val plotWidth = size.width - left - right
+                    if (plotWidth > 0 && offset.x in left..(left + plotWidth)) {
+                        val fraction = ((offset.x - left) / plotWidth).coerceIn(0f, 1f)
+                        val target = rangeStart + ((rangeEnd - rangeStart) * fraction).toLong()
+                        samples
+                            .filter { sample -> series.any { it.value(sample) != null } }
+                            .minByOrNull { abs(it.timestamp - target) }
+                            ?.let(onSampleSelected)
+                    }
+                }
+            }
+    ) {
+        val left = 44.dp.toPx()
+        val right = 10.dp.toPx()
+        val top = 14.dp.toPx()
+        val bottom = 28.dp.toPx()
+        val plotWidth = size.width - left - right
+        val plotHeight = size.height - top - bottom
+        if (samples.isEmpty()) {
+            drawContext.canvas.nativeCanvas.drawText(
+                "Waiting for readings",
+                left,
+                size.height / 2,
+                android.graphics.Paint().apply { color = label.toArgb(); textSize = 13.sp.toPx() }
+            )
+            return@Canvas
+        }
+        val allValues = series.flatMap { line -> samples.mapNotNull(line.value) }
+        var low = if (humidity) 0.0 else (allValues.minOrNull() ?: 0.0)
+        var high = if (humidity) 100.0 else (allValues.maxOrNull() ?: 1.0)
+        if (!humidity) {
+            if (high - low < 2.0) {
+                low -= 1.0
+                high += 1.0
+            }
+            val padding = (high - low) * 0.1
+            low -= padding
+            high += padding
+        }
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = label.toArgb()
+            textSize = 10.sp.toPx()
+            textAlign = android.graphics.Paint.Align.RIGHT
+        }
+        for (i in 0..2) {
+            val fraction = i / 2f
+            val y = top + plotHeight * fraction
+            drawLine(grid, androidx.compose.ui.geometry.Offset(left, y), androidx.compose.ui.geometry.Offset(size.width - right, y))
+            val value = high - (high - low) * fraction
+            drawContext.canvas.nativeCanvas.drawText(
+                value.toInt().toString(),
+                left - 6.dp.toPx(),
+                y + 4.dp.toPx(),
+                paint
+            )
+        }
+        val rangeDuration = (rangeEnd - rangeStart).coerceAtLeast(1L).toFloat()
+        series.forEach { line ->
+            val path = Path()
+            var started = false
+            samples.forEach { sample ->
+                val value = line.value(sample)
+                if (value == null) {
+                    started = false
+                } else {
+                    val fraction = (sample.timestamp - rangeStart).coerceIn(0L, rangeDuration.toLong()) /
+                        rangeDuration
+                    val x = left + plotWidth * fraction
+                    val y = top + plotHeight * (1.0 - (value - low) / (high - low)).toFloat()
+                    if (!started) {
+                        path.moveTo(x, y)
+                        started = true
+                    } else {
+                        path.lineTo(x, y)
+                    }
+                }
+            }
+            drawPath(path, line.color, style = Stroke(width = 2.dp.toPx()))
+        }
+        selectedTimestamp
+            ?.takeIf { it in rangeStart..rangeEnd }
+            ?.let { timestamp ->
+                val fraction = (timestamp - rangeStart).toFloat() / rangeDuration
+                val x = left + plotWidth * fraction
+                drawLine(
+                    selectedColor,
+                    androidx.compose.ui.geometry.Offset(x, top),
+                    androidx.compose.ui.geometry.Offset(x, top + plotHeight),
+                    strokeWidth = 1.5.dp.toPx()
+                )
+            }
+        val axisPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = label.toArgb()
+            textSize = 10.sp.toPx()
+        }
+        val rangeLabel = TimeUnit.MILLISECONDS.toDays(rangeEnd - rangeStart)
+        val startLabel = if (rangeLabel <= 1) "24h ago" else "${rangeLabel}d ago"
+        drawContext.canvas.nativeCanvas.drawText(startLabel, left, size.height - 4.dp.toPx(), axisPaint)
+        drawContext.canvas.nativeCanvas.drawText(
+            "now",
+            size.width - right - 22.dp.toPx(),
+            size.height - 4.dp.toPx(),
+            axisPaint
+        )
+    }
+}
+
+private fun Double?.display(decimals: Int): String =
+    this?.let { "%.${decimals}f".format(it) } ?: "--"
+
+private fun formatAge(timestamp: Long): String {
+    val minutes = ((System.currentTimeMillis() - timestamp).coerceAtLeast(0) / 60_000).toInt()
+    return when {
+        minutes < 1 -> "just now"
+        minutes < 60 -> "$minutes min ago"
+        else -> "${minutes / 60}h ${minutes % 60}m ago"
+    }
+}
+
+private fun Color.toArgb(): Int = android.graphics.Color.argb(
+    (alpha * 255).toInt(),
+    (red * 255).toInt(),
+    (green * 255).toInt(),
+    (blue * 255).toInt()
+)
