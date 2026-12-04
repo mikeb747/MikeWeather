@@ -1,7 +1,10 @@
 package com.mikeweather.app
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.location.Location
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -11,6 +14,7 @@ import android.net.wifi.WifiNetworkSuggestion
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -92,13 +96,21 @@ class MainActivity : ComponentActivity() {
     private var oledConfig by mutableStateOf(OledConfigState())
     private var oledBusy by mutableStateOf(false)
     private var oledStatus by mutableStateOf<String?>(null)
+    private var stationConfig by mutableStateOf(StationConfigState())
+    private var savedAltitudeMeters by mutableStateOf(33.0)
+    private var autoSyncAltitudeClock by mutableStateOf(true)
+    private var useGpsAltitude by mutableStateOf(true)
+    private var configBusy by mutableStateOf(false)
+    private var configStatus by mutableStateOf<String?>(null)
     private var connectedNetwork: Network? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private lateinit var connectivityManager: ConnectivityManager
     private lateinit var wifiManager: WifiManager
+    private lateinit var locationManager: LocationManager
     private var pendingSsid = "MikeWeather"
     private var pendingPassword = ""
     private var permissionAction: (() -> Unit)? = null
+    private var locationPermissionAction: (() -> Unit)? = null
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
@@ -117,15 +129,33 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private val locationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+            val action = locationPermissionAction
+            locationPermissionAction = null
+            val granted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+            if (granted) {
+                action?.invoke()
+            } else {
+                configStatus = "Allow location access to read GPS altitude, or enter metres manually."
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         samples.addAll(WeatherData.load(this))
         knownHotspots.addAll(WeatherSettings.knownHotspots(this))
         lastUpdated = samples.lastOrNull()?.timestamp
         WeatherSettings.syncWatermark(this).lastSummary?.let { status = it }
         samplingIntervalMinutes = WeatherSettings.samplingIntervalMinutes(this)
+        savedAltitudeMeters = WeatherSettings.savedAltitudeMeters(this)
+        autoSyncAltitudeClock = WeatherSettings.autoSyncAltitudeAndClock(this)
+        useGpsAltitude = WeatherSettings.useGpsAltitude(this)
+        stationConfig = stationConfig.copy(altitude = savedAltitudeMeters)
         scheduleBackgroundFetch(samplingIntervalMinutes)
         setContent {
             MaterialTheme {
@@ -167,7 +197,24 @@ class MainActivity : ComponentActivity() {
                         oledBusy = oledBusy,
                         oledStatus = oledStatus,
                         onLoadOled = ::loadOledConfig,
-                        onUpdateOled = ::updateOledConfig
+                        onUpdateOled = ::updateOledConfig,
+                        stationConfig = stationConfig,
+                        savedAltitudeMeters = savedAltitudeMeters,
+                        autoSyncAltitudeClock = autoSyncAltitudeClock,
+                        useGpsAltitude = useGpsAltitude,
+                        configBusy = configBusy,
+                        configStatus = configStatus,
+                        onSaveManualAltitude = ::saveAndSyncAltitude,
+                        onGrabGpsAltitude = ::grabGpsAltitudeAndSync,
+                        onSyncClockNow = ::syncStationClockNow,
+                        onToggleAutoSyncConfig = { enabled ->
+                            autoSyncAltitudeClock = enabled
+                            WeatherSettings.setAutoSyncAltitudeAndClock(this, enabled)
+                        },
+                        onToggleUseGpsAltitude = { enabled ->
+                            useGpsAltitude = enabled
+                            WeatherSettings.setUseGpsAltitude(this, enabled)
+                        }
                     )
                 }
             }
@@ -358,12 +405,157 @@ class MainActivity : ComponentActivity() {
                 showSwitchWifiPrompt = false
                 promptDismissedForSession = false
                 loadOledConfig()
+                loadStationConfig()
             } else {
                 dataHostFlagMessage = "Connected Wi-Fi does not host ${EspSyncClient.DATA_URL}."
                 if (!promptDismissedForSession) {
                     showSwitchWifiPrompt = true
                 }
             }
+        }
+    }
+
+    private fun hasLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    @SuppressLint("MissingPermission")
+    private fun cachedGpsAltitudeMeters(): Double? {
+        if (!hasLocationPermission()) return null
+        val providers = listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+        )
+        var best: Location? = null
+        for (provider in providers) {
+            val loc = try {
+                locationManager.getLastKnownLocation(provider)
+            } catch (_: Exception) {
+                null
+            }
+            if (loc != null && loc.hasAltitude()) {
+                if (best == null || loc.time > best.time) {
+                    best = loc
+                }
+            }
+        }
+        val alt = best?.altitude ?: return null
+        return if (alt in -500.0..9000.0) alt else null
+    }
+
+    private fun loadStationConfig() {
+        val network = connectedNetwork
+        lifecycleScope.launch {
+            try {
+                val cfg = withContext(Dispatchers.IO) {
+                    EspSyncClient.fetchStationConfig(network)
+                }
+                stationConfig = cfg
+                val clockText = cfg.epoch?.let {
+                    DateTimeFormatter.ofPattern("HH:mm:ss")
+                        .withZone(ZoneId.systemDefault())
+                        .format(Instant.ofEpochSecond(it))
+                } ?: "not synced"
+                configStatus = "Station: %.1f m · clock %s".format(cfg.altitude, clockText)
+            } catch (_: Exception) {
+                // Firmware without /config falls back cleanly
+            }
+        }
+    }
+
+    private fun saveAndSyncAltitude(meters: Double) {
+        val clamped = meters.coerceIn(-500.0, 9000.0)
+        savedAltitudeMeters = clamped
+        WeatherSettings.saveAltitudeMeters(this, clamped)
+        val network = connectedNetwork
+        lifecycleScope.launch {
+            configBusy = true
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    EspSyncClient.updateStationConfig(
+                        altitudeMeters = clamped,
+                        epochSec = System.currentTimeMillis() / 1000L,
+                        network = network
+                    )
+                }
+                stationConfig = updated
+                configStatus = "Saved %.1f m & synced phone clock to station EEPROM.".format(updated.altitude)
+            } catch (e: Exception) {
+                configStatus = "Saved %.1f m locally; will push to station on next connect.".format(clamped)
+            } finally {
+                configBusy = false
+            }
+        }
+    }
+
+    private fun syncStationClockNow() {
+        val network = connectedNetwork
+        lifecycleScope.launch {
+            configBusy = true
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    EspSyncClient.updateStationConfig(
+                        altitudeMeters = savedAltitudeMeters,
+                        epochSec = System.currentTimeMillis() / 1000L,
+                        network = network
+                    )
+                }
+                stationConfig = updated
+                configStatus = "Synced phone clock & altitude (%.1f m) to station.".format(updated.altitude)
+            } catch (e: Exception) {
+                configStatus = "Could not reach station /config: ${e.message ?: "offline"}"
+            } finally {
+                configBusy = false
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun grabGpsAltitudeAndSync() {
+        if (!hasLocationPermission()) {
+            locationPermissionAction = ::grabGpsAltitudeAndSync
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+            return
+        }
+        configBusy = true
+        configStatus = "Reading phone GPS altitude…"
+        if (Build.VERSION.SDK_INT >= 30 && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            val signal = CancellationSignal()
+            lifecycleScope.launch {
+                delay(8_000)
+                signal.cancel()
+            }
+            try {
+                locationManager.getCurrentLocation(
+                    LocationManager.GPS_PROVIDER,
+                    signal,
+                    ContextCompat.getMainExecutor(this)
+                ) { location ->
+                    val alt = location?.takeIf { it.hasAltitude() }?.altitude ?: cachedGpsAltitudeMeters()
+                    if (alt != null) {
+                        saveAndSyncAltitude(alt)
+                    } else {
+                        configBusy = false
+                        configStatus = "GPS altitude unavailable indoors. Enter metres manually."
+                    }
+                }
+                return
+            } catch (_: Exception) {
+                // Fall back to cached location
+            }
+        }
+        val cached = cachedGpsAltitudeMeters()
+        if (cached != null) {
+            saveAndSyncAltitude(cached)
+        } else {
+            configBusy = false
+            configStatus = "No GPS altitude fix yet. Step near a window or enter metres manually."
         }
     }
 
@@ -414,13 +606,19 @@ class MainActivity : ComponentActivity() {
         isBusy = true
         status = "Syncing history since last connection…"
         val network = connectedNetwork
+        val gpsAlt = if (useGpsAltitude) cachedGpsAltitudeMeters() else null
+        if (gpsAlt != null) {
+            savedAltitudeMeters = gpsAlt
+            WeatherSettings.saveAltitudeMeters(this, gpsAlt)
+        }
         lifecycleScope.launch {
             try {
                 val outcome = withContext(Dispatchers.IO) {
                     EspSyncClient.syncSinceLastConnection(
                         context = this@MainActivity,
                         network = network,
-                        connectedSsid = pendingSsid
+                        connectedSsid = pendingSsid,
+                        altitudeOverrideMeters = gpsAlt ?: savedAltitudeMeters
                     )
                 }
                 refreshHistory()
@@ -429,6 +627,7 @@ class MainActivity : ComponentActivity() {
                 showSwitchWifiPrompt = false
                 status = outcome.summary
                 loadOledConfig()
+                loadStationConfig()
             } catch (e: Exception) {
                 currentWifiHostsData = false
                 dataHostFlagMessage = "Connected Wi-Fi does not host ${EspSyncClient.DATA_URL}."
@@ -517,7 +716,18 @@ private fun WeatherScreen(
     oledBusy: Boolean,
     oledStatus: String?,
     onLoadOled: () -> Unit,
-    onUpdateOled: (OledConfigState) -> Unit
+    onUpdateOled: (OledConfigState) -> Unit,
+    stationConfig: StationConfigState,
+    savedAltitudeMeters: Double,
+    autoSyncAltitudeClock: Boolean,
+    useGpsAltitude: Boolean,
+    configBusy: Boolean,
+    configStatus: String?,
+    onSaveManualAltitude: (Double) -> Unit,
+    onGrabGpsAltitude: () -> Unit,
+    onSyncClockNow: () -> Unit,
+    onToggleAutoSyncConfig: (Boolean) -> Unit,
+    onToggleUseGpsAltitude: (Boolean) -> Unit
 ) {
     var ssid by androidx.compose.runtime.remember { mutableStateOf("MikeWeather") }
     var password by androidx.compose.runtime.remember { mutableStateOf("") }
@@ -785,6 +995,19 @@ private fun WeatherScreen(
             }
         }
         SensorHealthCard(latest, now, samplingIntervalMinutes)
+        StationConfigCard(
+            config = stationConfig,
+            savedAltitudeMeters = savedAltitudeMeters,
+            autoSyncEnabled = autoSyncAltitudeClock,
+            useGpsEnabled = useGpsAltitude,
+            busy = configBusy,
+            statusMessage = configStatus,
+            onSaveManualAltitude = onSaveManualAltitude,
+            onGrabGpsAltitude = onGrabGpsAltitude,
+            onSyncClockNow = onSyncClockNow,
+            onToggleAutoSync = onToggleAutoSyncConfig,
+            onToggleUseGps = onToggleUseGpsAltitude
+        )
         OledControlCard(
             config = oledConfig,
             busy = oledBusy,
@@ -881,6 +1104,88 @@ private fun SensorHealthCard(
                     Spacer(Modifier.width(8.dp))
                     Text("$name: $state", style = MaterialTheme.typography.bodyMedium)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StationConfigCard(
+    config: StationConfigState,
+    savedAltitudeMeters: Double,
+    autoSyncEnabled: Boolean,
+    useGpsEnabled: Boolean,
+    busy: Boolean,
+    statusMessage: String?,
+    onSaveManualAltitude: (Double) -> Unit,
+    onGrabGpsAltitude: () -> Unit,
+    onSyncClockNow: () -> Unit,
+    onToggleAutoSync: (Boolean) -> Unit,
+    onToggleUseGps: (Boolean) -> Unit
+) {
+    var altitudeText by androidx.compose.runtime.remember(savedAltitudeMeters) {
+        mutableStateOf("%.1f".format(savedAltitudeMeters))
+    }
+
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Altitude & clock sync", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "%.1f m".format(config.altitude),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Text(
+                statusMessage ?: "Sea-level pressure is calibrated from this altitude and saved to station EEPROM.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            OutlinedTextField(
+                value = altitudeText,
+                onValueChange = { altitudeText = it },
+                label = { Text("Altitude above sea level (metres)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        altitudeText.toDoubleOrNull()?.let(onSaveManualAltitude)
+                    },
+                    enabled = !busy && altitudeText.toDoubleOrNull() != null
+                ) {
+                    Text("Save & sync")
+                }
+                OutlinedButton(onClick = onGrabGpsAltitude, enabled = !busy) {
+                    Text("Use phone GPS")
+                }
+                OutlinedButton(onClick = onSyncClockNow, enabled = !busy) {
+                    Text("Sync clock")
+                }
+            }
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = autoSyncEnabled,
+                    onClick = { onToggleAutoSync(!autoSyncEnabled) },
+                    label = { Text("Auto-sync on connect") }
+                )
+                FilterChip(
+                    selected = useGpsEnabled,
+                    onClick = { onToggleUseGps(!useGpsEnabled) },
+                    label = { Text("Use GPS when available") }
+                )
             }
         }
     }

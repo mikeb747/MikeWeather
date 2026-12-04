@@ -25,8 +25,8 @@ const char* password = "weather123";
 #define DHTPIN1 D5
 #define DHTPIN2 D6
 
-// Your height above sea level in metres (used for sea-level pressure)
-const float ALTITUDE_M = 33;
+// Default height above sea level in metres (can be updated via /config and saved to EEPROM)
+const float DEFAULT_ALTITUDE_M = 33.0f;
 
 const unsigned long UPDATE_INTERVAL = 2000;   // ms between sensor reads
 const int MAX_FAILS = 3;                      // failed reads before a sensor is shown as missing
@@ -67,7 +67,7 @@ int histCount = 0;          // slots in use
 uint32_t histSeq = 0;       // monotonic count of history samples recorded since boot
 unsigned long lastHist = 0;
 
-// OLED display configuration (persisted in EEPROM)
+// Station + OLED configuration (persisted in EEPROM)
 // mode: 0 = all, 1 = big_temp, 2 = temp_rh, 3 = pressure, 4 = custom, 5 = off
 // rotation: 0 = 0 deg, 1 = 90 deg (portrait), 2 = 180 deg, 3 = 270 deg (portrait)
 struct OledConfig {
@@ -79,11 +79,34 @@ struct OledConfig {
   uint8_t rotation;
   char line1[21];
   char line2[21];
+  float altitudeM;
 };
-const uint16_t OLED_MAGIC = 0x4D58;
-OledConfig oledCfg = { OLED_MAGIC, 0, 0, 0, 0, 0, "MikeWeather", "ESP-12e Station" };
+const uint16_t OLED_MAGIC = 0x4D59;
+OledConfig oledCfg = { OLED_MAGIC, 0, 0, 0, 0, 0, "MikeWeather", "ESP-12e Station", DEFAULT_ALTITUDE_M };
 unsigned long lastCycleMs = 0;
 uint8_t cycleIndex = 0;
+
+// Wall-clock time synced from connected phone/app (Unix seconds)
+uint64_t syncedEpochSec = 0;
+unsigned long syncedAtMillis = 0;
+
+uint64_t currentEpochSec() {
+  if (syncedEpochSec == 0) return 0;
+  return syncedEpochSec + (uint64_t)((millis() - syncedAtMillis) / 1000UL);
+}
+
+String u64ToString(uint64_t v) {
+  if (v == 0) return "0";
+  char buf[24];
+  int pos = 0;
+  while (v > 0 && pos < 23) {
+    buf[pos++] = (char)('0' + (v % 10));
+    v /= 10;
+  }
+  String out;
+  for (int i = pos - 1; i >= 0; i--) out += buf[i];
+  return out;
+}
 
 // ---------------- Helpers ----------------
 String jsonNum(float v, int decimals) {
@@ -113,8 +136,11 @@ void handleData() {
   json += "\"tn\":" + String(tCount) + ",";
   json += "\"h1\":" + jsonNum(h1, 0) + ",";
   json += "\"h2\":" + jsonNum(h2, 0) + ",";
+  uint64_t epochNow = currentEpochSec();
   json += "\"pressure\":" + jsonNum(pressure, 1) + ",";
   json += "\"sealevel\":" + jsonNum(sealevel, 1) + ",";
+  json += "\"altitude\":" + jsonNum(oledCfg.altitudeM, 1) + ",";
+  json += "\"epoch\":" + (epochNow > 0 ? u64ToString(epochNow) : String("null")) + ",";
   json += "\"oled\":" + String(displayOk ? "true" : "false") + ",";
   json += "\"oledMode\":" + String(oledCfg.mode) + ",";
   json += "\"up\":" + String(millis() / 1000);
@@ -178,8 +204,66 @@ void loadOledConfig() {
   if (stored.magic == OLED_MAGIC && stored.mode <= 5 && stored.rotation <= 3) {
     stored.line1[20] = '\0';
     stored.line2[20] = '\0';
+    if (isnan(stored.altitudeM) || stored.altitudeM < -500.0f || stored.altitudeM > 9000.0f) {
+      stored.altitudeM = DEFAULT_ALTITUDE_M;
+    }
     oledCfg = stored;
   }
+}
+
+void recalculateSeaLevel() {
+  if (!isnan(pressure)) {
+    sealevel = pressure / pow(1.0 - (oledCfg.altitudeM / 44330.0), 5.255);
+  }
+}
+
+void sendConfigJson() {
+  uint64_t epochNow = currentEpochSec();
+  String json = "{";
+  json += "\"altitude\":" + jsonNum(oledCfg.altitudeM, 1) + ",";
+  json += "\"epoch\":" + (epochNow > 0 ? u64ToString(epochNow) : String("null")) + ",";
+  json += "\"timeSynced\":" + String(epochNow > 0 ? "true" : "false") + ",";
+  json += "\"up\":" + String(millis() / 1000);
+  json += "}";
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+  server.send(200, "application/json", json);
+}
+
+void handleConfigOptions() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+  server.send(204);
+}
+
+void handleConfigGet() {
+  sendConfigJson();
+}
+
+void handleConfigSet() {
+  bool altitudeChanged = false;
+  if (server.hasArg("altitude")) {
+    float parsedAlt = server.arg("altitude").toFloat();
+    if (!isnan(parsedAlt) && parsedAlt >= -500.0f && parsedAlt <= 9000.0f) {
+      oledCfg.altitudeM = parsedAlt;
+      altitudeChanged = true;
+    }
+  }
+  if (server.hasArg("epoch")) {
+    uint64_t parsedEpoch = strtoull(server.arg("epoch").c_str(), nullptr, 10);
+    if (parsedEpoch >= 1700000000ULL) {
+      syncedEpochSec = parsedEpoch;
+      syncedAtMillis = millis();
+    }
+  }
+  if (altitudeChanged) {
+    saveOledConfig();
+    recalculateSeaLevel();
+    drawDisplay();
+  }
+  sendConfigJson();
 }
 
 void applyOledHardware() {
@@ -338,7 +422,7 @@ void readBMP() {
     failBmp = 0;
     t3 = newT;
     pressure = newP;
-    sealevel = newP / pow(1.0 - (ALTITUDE_M / 44330.0), 5.255);
+    recalculateSeaLevel();
   } else if (++failBmp >= MAX_FAILS) {
     failBmp = MAX_FAILS;
     t3 = NAN;
@@ -659,6 +743,9 @@ void setup() {
   server.on("/", handleRoot);
   server.on("/data", handleData);
   server.on("/history", handleHistory);
+  server.on("/config", HTTP_GET, handleConfigGet);
+  server.on("/config", HTTP_POST, handleConfigSet);
+  server.on("/config", HTTP_OPTIONS, handleConfigOptions);
   server.on("/oled", HTTP_GET, handleOledGet);
   server.on("/oled", HTTP_POST, handleOledSet);
   server.on("/oled", HTTP_OPTIONS, handleOledOptions);

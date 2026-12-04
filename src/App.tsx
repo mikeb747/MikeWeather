@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Settings, Trash2 } from 'lucide-react';
 import { HotspotsPanel } from './components/HotspotsPanel';
 import { OledRemotePanel } from './components/OledRemotePanel';
+import { StationConfigPanel } from './components/StationConfigPanel';
 import { SwitchWifiPromptModal } from './components/SwitchWifiPromptModal';
 import { TelemetryChart, type ChartSeriesDef } from './components/TelemetryChart';
 import { ThemeSettingsModal } from './components/ThemeSettingsModal';
@@ -47,6 +48,7 @@ import type {
   OledConfig,
   RangeOption,
   ScannedWifiNetwork,
+  StationConfig,
   StationMode,
   SyncSession,
   SyncWatermark,
@@ -106,6 +108,30 @@ export function App() {
   const [isSavingOled, setIsSavingOled] = useState<boolean>(false);
   const [oledStatusMessage, setOledStatusMessage] = useState<string | null>(null);
 
+  const [savedAltitude, setSavedAltitude] = useState<number>(() => {
+    try {
+      const raw = Number(localStorage.getItem('mw_station_altitude_m'));
+      return Number.isFinite(raw) && raw >= -500 && raw <= 9000 ? raw : 33;
+    } catch {
+      return 33;
+    }
+  });
+  const [autoSyncConfigOnConnect, setAutoSyncConfigOnConnect] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem('mw_auto_sync_config');
+      return raw === null ? true : raw === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [stationConfig, setStationConfig] = useState<StationConfig>({
+    altitude: 33,
+    epoch: null,
+    timeSynced: false,
+  });
+  const [isSavingConfig, setIsSavingConfig] = useState<boolean>(false);
+  const [configStatusMessage, setConfigStatusMessage] = useState<string | null>(null);
+
   const [simClockMs, setSimClockMs] = useState<number>(() => Date.now());
   const [simEspSeq, setSimEspSeq] = useState<number | null>(null);
 
@@ -128,6 +154,10 @@ export function App() {
   connectedSsidRef.current = connectedSsid;
   const dismissedPromptSsidRef = useRef(dismissedPromptSsid);
   dismissedPromptSsidRef.current = dismissedPromptSsid;
+  const savedAltitudeRef = useRef(savedAltitude);
+  savedAltitudeRef.current = savedAltitude;
+  const autoSyncConfigRef = useRef(autoSyncConfigOnConnect);
+  autoSyncConfigRef.current = autoSyncConfigOnConnect;
   const syncingRef = useRef(false);
 
   useEffect(() => {
@@ -241,6 +271,75 @@ export function App() {
       setIsScanningWifi(false);
     }
   }, [activeBaseUrl, displayDataUrl, stationMode]);
+
+  const fetchStationConfig = useCallback(
+    async (baseOverride?: string) => {
+      const cleanBase = (baseOverride !== undefined ? baseOverride : activeBaseUrl).replace(
+        /\/+$/,
+        ''
+      );
+      try {
+        const res = await fetch(`${cleanBase}/config`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const cfg = (await res.json()) as StationConfig;
+        setStationConfig(cfg);
+      } catch {
+        // Older firmware without /config falls back cleanly
+      }
+    },
+    [activeBaseUrl]
+  );
+
+  const pushStationConfig = useCallback(
+    async (altitudeMeters: number, baseOverride?: string) => {
+      const clamped = Math.max(-500, Math.min(9000, Math.round(altitudeMeters * 10) / 10));
+      setSavedAltitude(clamped);
+      try {
+        localStorage.setItem('mw_station_altitude_m', clamped.toFixed(1));
+      } catch {
+        // Ignore storage errors
+      }
+      setIsSavingConfig(true);
+      setConfigStatusMessage(null);
+      try {
+        const cleanBase = (baseOverride !== undefined ? baseOverride : activeBaseUrl).replace(
+          /\/+$/,
+          ''
+        );
+        const epochSec = Math.floor(Date.now() / 1000);
+        const body = new URLSearchParams({
+          altitude: clamped.toFixed(1),
+          epoch: String(epochSec),
+        });
+        const res = await fetch(`${cleanBase}/config`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: body.toString(),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const saved = (await res.json()) as StationConfig;
+        setStationConfig(saved);
+        setConfigStatusMessage(
+          `Saved ${saved.altitude.toFixed(1)} m to EEPROM and synced clock`
+        );
+        // Refresh live /data so the sea-level pressure card reflects the new altitude immediately
+        const liveRes = await fetch(`${cleanBase}/data`, { cache: 'no-store' });
+        if (liveRes.ok) {
+          const freshLive = (await liveRes.json()) as EspDataPayload;
+          setLiveData(freshLive);
+        }
+      } catch (err) {
+        setConfigStatusMessage(
+          `Saved ${clamped.toFixed(1)} m locally; station /config unreachable (${
+            err instanceof Error ? err.message : 'offline'
+          })`
+        );
+      } finally {
+        setIsSavingConfig(false);
+      }
+    },
+    [activeBaseUrl]
+  );
 
   const fetchOledState = useCallback(async (baseOverride?: string) => {
     const cleanBase = (baseOverride !== undefined ? baseOverride : activeBaseUrl).replace(/\/+$/, '');
@@ -376,6 +475,28 @@ export function App() {
           return;
         }
 
+        // Push saved altitude + exact current clock time to the station before pulling /data
+        if (autoSyncConfigRef.current) {
+          try {
+            const cleanBase = baseToUse.replace(/\/+$/, '');
+            const cfgBody = new URLSearchParams({
+              altitude: savedAltitudeRef.current.toFixed(1),
+              epoch: String(Math.floor(Date.now() / 1000)),
+            });
+            const cfgRes = await fetch(`${cleanBase}/config`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: cfgBody.toString(),
+            });
+            if (cfgRes.ok) {
+              const savedCfg = (await cfgRes.json()) as StationConfig;
+              setStationConfig(savedCfg);
+            }
+          } catch {
+            // Unmodified firmware without /config continues syncing normally
+          }
+        }
+
         const result = await syncSinceLastConnection(
           baseToUse,
           samplesRef.current,
@@ -417,6 +538,7 @@ export function App() {
         setSwitchPromptOpen(false);
         setDismissedPromptSsid(null);
         void fetchOledState(baseToUse);
+        void fetchStationConfig(baseToUse);
       } catch (err) {
         const message =
           err instanceof Error ? err.message : 'Unable to reach the ESP-12e weather station.';
@@ -922,7 +1044,9 @@ export function App() {
               <section className="mw-card p-5">
                 <div className="mw-muted flex items-center justify-between text-xs">
                   <span>Sea-Level Pressure</span>
-                  <span>33 m altitude</span>
+                  <span>
+                    {(liveData?.altitude ?? stationConfig.altitude).toFixed(0)} m altitude
+                  </span>
                 </div>
                 <div
                   className="mt-3 font-mono text-2xl font-semibold tabular-nums"
@@ -937,6 +1061,26 @@ export function App() {
               </section>
             </div>
           </div>
+
+          <StationConfigPanel
+            config={stationConfig}
+            savedAltitude={savedAltitude}
+            autoSyncOnConnect={autoSyncConfigOnConnect}
+            disabled={!wifiConnected || dataHostProbe?.hostsData === false}
+            isSaving={isSavingConfig}
+            statusMessage={configStatusMessage}
+            onSaveAltitude={(meters) => void pushStationConfig(meters)}
+            onSyncClockNow={() => void pushStationConfig(savedAltitude)}
+            onToggleAutoSync={(enabled) => {
+              setAutoSyncConfigOnConnect(enabled);
+              try {
+                localStorage.setItem('mw_auto_sync_config', enabled ? '1' : '0');
+              } catch {
+                // Ignore storage errors
+              }
+            }}
+            onRefreshConfig={() => void fetchStationConfig()}
+          />
 
           <OledRemotePanel
             config={oledConfig}

@@ -29,6 +29,10 @@ object WeatherSettings {
     private const val LAST_ESP_UPTIME_KEY = "last_esp_uptime_sec"
     private const val LAST_SYNC_SUMMARY_KEY = "last_sync_summary"
     private const val KNOWN_HOTSPOTS_KEY = "known_hotspots"
+    private const val ALTITUDE_METERS_KEY = "altitude_meters"
+    private const val AUTO_SYNC_CONFIG_KEY = "auto_sync_altitude_clock"
+    private const val USE_GPS_ALTITUDE_KEY = "use_gps_altitude"
+    private const val DEFAULT_ALTITUDE_METERS = 33.0
 
     fun samplingIntervalMinutes(context: Context): Int {
         val saved = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
@@ -130,6 +134,43 @@ object WeatherSettings {
     fun removeKnownHotspot(context: Context, ssid: String) {
         val remaining = knownHotspots(context).filterNot { it.ssid.equals(ssid, ignoreCase = true) }
         saveKnownHotspots(context, remaining)
+    }
+
+    fun savedAltitudeMeters(context: Context): Double {
+        val raw = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .getString(ALTITUDE_METERS_KEY, null)
+            ?.toDoubleOrNull()
+        return if (raw != null && raw in -500.0..9000.0) raw else DEFAULT_ALTITUDE_METERS
+    }
+
+    fun saveAltitudeMeters(context: Context, meters: Double) {
+        val clamped = meters.coerceIn(-500.0, 9000.0)
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit()
+            .putString(ALTITUDE_METERS_KEY, "%.1f".format(clamped))
+            .commit()
+    }
+
+    fun autoSyncAltitudeAndClock(context: Context): Boolean =
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .getBoolean(AUTO_SYNC_CONFIG_KEY, true)
+
+    fun setAutoSyncAltitudeAndClock(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(AUTO_SYNC_CONFIG_KEY, enabled)
+            .commit()
+    }
+
+    fun useGpsAltitude(context: Context): Boolean =
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .getBoolean(USE_GPS_ALTITUDE_KEY, true)
+
+    fun setUseGpsAltitude(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(USE_GPS_ALTITUDE_KEY, enabled)
+            .commit()
     }
 
     private fun saveKnownHotspots(context: Context, hotspots: List<KnownHotspot>) {

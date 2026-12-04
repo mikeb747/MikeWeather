@@ -8,6 +8,8 @@ export interface EspDataPayload {
   h2: number | null;
   pressure: number | null;
   sealevel: number | null;
+  altitude?: number | null;
+  epoch?: number | null;
   oled?: boolean;
   oledMode?: number;
   up: number;
@@ -121,5 +123,12 @@ export interface OledConfig {
   flip: boolean;
   line1: string;
   line2: string;
+}
+
+export interface StationConfig {
+  altitude: number;
+  epoch: number | null;
+  timeSynced: boolean;
+  up?: number;
 }
 

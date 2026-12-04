@@ -7,11 +7,11 @@ const __dirname = path.dirname(__filename);
 
 // Configuration mirrored from MikeWeather.ino
 const PORT = Number(process.env.PORT) || 3000;
-const ALTITUDE_M = 33;
+const DEFAULT_ALTITUDE_M = 33;
 const UPDATE_INTERVAL_MS = 2000;
 const HIST_SIZE = 288; // 288 x 5 min = 24 h
 const HIST_INTERVAL_MS = 300_000;
-const SEA_LEVEL_FACTOR = Math.pow(1.0 - ALTITUDE_M / 44330.0, 5.255);
+const BASE_STATION_FACTOR = Math.pow(1.0 - DEFAULT_ALTITUDE_M / 44330.0, 5.255);
 
 interface SensorState {
   t1: number | null;
@@ -113,6 +113,15 @@ let oledState: OledState = {
   line2: 'ESP-12e Station',
 };
 
+let stationAltitudeM = DEFAULT_ALTITUDE_M;
+let syncedEpochAnchorSec: number | null = null;
+let syncedAtRealMs = 0;
+
+function currentStationEpochSec(): number | null {
+  if (syncedEpochAnchorSec === null) return null;
+  return syncedEpochAnchorSec + Math.floor((Date.now() - syncedAtRealMs) / 1000);
+}
+
 function getActiveNetwork(): SimulatedWifiNetwork | undefined {
   return wifiNetworks.find((n) => n.ssid === connectedSsid);
 }
@@ -170,8 +179,11 @@ function sampleEnvironmentAt(timestampMs: number, network?: SimulatedWifiNetwork
   const h2 = Math.round(baseHumidity - 1 + 0.7 * Math.cos(timestampMs / 15000));
   const havg = roundTo((h1 + h2) / 2, 1);
 
-  const sealevel = roundTo(baseSeaLevel + 0.08 * Math.sin(timestampMs / 17000), 1);
-  const pressure = roundTo(sealevel * SEA_LEVEL_FACTOR, 1);
+  const rawStationBase =
+    (baseSeaLevel + 0.08 * Math.sin(timestampMs / 17000)) * BASE_STATION_FACTOR;
+  const pressure = roundTo(rawStationBase, 1);
+  const altFactor = Math.pow(1.0 - stationAltitudeM / 44330.0, 5.255);
+  const sealevel = roundTo(pressure / altFactor, 1);
 
   return { t1, t2, t3, tavg, tn, h1, h2, havg, pressure, sealevel };
 }
@@ -248,9 +260,75 @@ async function startServer(): Promise<void> {
       h2: currentState.h2,
       pressure: currentState.pressure,
       sealevel: currentState.sealevel,
+      altitude: roundTo(stationAltitudeM, 1),
+      epoch: currentStationEpochSec(),
       oled: oledState.attached,
       oledMode: VALID_OLED_MODES.indexOf(oledState.mode),
       up: Math.max(0, Math.floor((now - bootSimTimeMs) / 1000)),
+    });
+  });
+
+  // Mirror ESP-12e /config GET/POST endpoints for altitude (EEPROM) & wall-clock time sync
+  app.options('/config', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.status(204).end();
+  });
+
+  app.get('/config', (_req, res) => {
+    const active = getActiveNetwork();
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+    if (!active || !active.hostsEspData) {
+      res.status(404).json({ error: `Connected Wi-Fi "${connectedSsid}" does not host /config` });
+      return;
+    }
+    const epochNow = currentStationEpochSec();
+    res.json({
+      altitude: roundTo(stationAltitudeM, 1),
+      epoch: epochNow,
+      timeSynced: epochNow !== null,
+      up: Math.max(0, Math.floor((simNowMs() - bootSimTimeMs) / 1000)),
+    });
+  });
+
+  app.post('/config', express.urlencoded({ extended: false }), (req, res) => {
+    const active = getActiveNetwork();
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+    if (!active || !active.hostsEspData) {
+      res.status(404).json({ error: `Connected Wi-Fi "${connectedSsid}" does not host /config` });
+      return;
+    }
+
+    const src = {
+      ...req.query,
+      ...(req.body && typeof req.body === 'object' ? req.body : {}),
+    } as Record<string, unknown>;
+
+    if (src.altitude !== undefined) {
+      const parsedAlt = Number(src.altitude);
+      if (Number.isFinite(parsedAlt) && parsedAlt >= -500 && parsedAlt <= 9000) {
+        stationAltitudeM = roundTo(parsedAlt, 1);
+        currentState = sampleEnvironmentAt(simNowMs(), active);
+      }
+    }
+
+    if (src.epoch !== undefined) {
+      const parsedEpoch = Number(src.epoch);
+      if (Number.isFinite(parsedEpoch) && parsedEpoch >= 1_700_000_000) {
+        syncedEpochAnchorSec = Math.floor(parsedEpoch);
+        syncedAtRealMs = Date.now();
+      }
+    }
+
+    const epochNow = currentStationEpochSec();
+    res.json({
+      altitude: roundTo(stationAltitudeM, 1),
+      epoch: epochNow,
+      timeSynced: epochNow !== null,
+      up: Math.max(0, Math.floor((simNowMs() - bootSimTimeMs) / 1000)),
     });
   });
 

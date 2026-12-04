@@ -32,10 +32,17 @@ data class OledConfigState(
     val line2: String = "ESP-12e Station"
 )
 
+data class StationConfigState(
+    val altitude: Double = 33.0,
+    val epoch: Long? = null,
+    val timeSynced: Boolean = false
+)
+
 object EspSyncClient {
     const val DATA_URL = "http://192.168.4.1/data"
     const val HISTORY_URL = "http://192.168.4.1/history"
     const val OLED_URL = "http://192.168.4.1/oled"
+    const val CONFIG_URL = "http://192.168.4.1/config"
 
     /**
      * Checks whether the currently active Wi-Fi network actually hosts a valid
@@ -57,10 +64,25 @@ object EspSyncClient {
     fun syncSinceLastConnection(
         context: Context,
         network: Network? = null,
-        connectedSsid: String? = null
+        connectedSsid: String? = null,
+        altitudeOverrideMeters: Double? = null
     ): EspSyncOutcome {
         val nowMs = System.currentTimeMillis()
         val watermark = WeatherSettings.syncWatermark(context)
+
+        // 0. Automatically push altitude + exact phone clock time to the station when enabled
+        if (WeatherSettings.autoSyncAltitudeAndClock(context)) {
+            val altToSend = altitudeOverrideMeters ?: WeatherSettings.savedAltitudeMeters(context)
+            try {
+                updateStationConfig(
+                    altitudeMeters = altToSend,
+                    epochSec = nowMs / 1000L,
+                    network = network
+                )
+            } catch (e: Exception) {
+                Log.w("EspSyncClient", "Could not auto-sync /config; continuing with readings.", e)
+            }
+        }
 
         val historyQueryUrl = if (watermark.lastEspSeq != null && watermark.lastEspSeq > 0L) {
             "$HISTORY_URL?after=${watermark.lastEspSeq}"
@@ -179,6 +201,53 @@ object EspSyncClient {
                 flip = rotation == 180,
                 line1 = obj.optString("line1", config.line1),
                 line2 = obj.optString("line2", config.line2)
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun fetchStationConfig(network: Network? = null): StationConfigState {
+        val body = httpGet(CONFIG_URL, network, timeoutMs = 4_000)
+        val obj = org.json.JSONObject(body)
+        val epochVal = if (obj.has("epoch") && !obj.isNull("epoch")) obj.optLong("epoch") else null
+        return StationConfigState(
+            altitude = obj.optDouble("altitude", 33.0),
+            epoch = epochVal,
+            timeSynced = obj.optBoolean("timeSynced", epochVal != null)
+        )
+    }
+
+    fun updateStationConfig(
+        altitudeMeters: Double? = null,
+        epochSec: Long? = null,
+        network: Network? = null
+    ): StationConfigState {
+        val parts = mutableListOf<String>()
+        if (altitudeMeters != null && altitudeMeters.isFinite()) {
+            parts.add("altitude=%.1f".format(java.util.Locale.US, altitudeMeters.coerceIn(-500.0, 9000.0)))
+        }
+        if (epochSec != null && epochSec >= 1_700_000_000L) {
+            parts.add("epoch=$epochSec")
+        }
+        val formBody = parts.joinToString("&")
+        val connection = (network?.openConnection(URL(CONFIG_URL))
+            ?: URL(CONFIG_URL).openConnection()) as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.connectTimeout = 5_000
+            connection.readTimeout = 5_000
+            connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            connection.outputStream.use { it.write(formBody.toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            check(code in 200..299) { "ESP8266 returned HTTP $code for $CONFIG_URL" }
+            val obj = org.json.JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+            val epochVal = if (obj.has("epoch") && !obj.isNull("epoch")) obj.optLong("epoch") else null
+            return StationConfigState(
+                altitude = obj.optDouble("altitude", altitudeMeters ?: 33.0),
+                epoch = epochVal,
+                timeSynced = obj.optBoolean("timeSynced", epochVal != null)
             )
         } finally {
             connection.disconnect()
