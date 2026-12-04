@@ -150,11 +150,11 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
   const activePrimaryVal = activeSample ? primarySeries.getValue(activeSample) : null;
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+    <section className="mw-card p-5">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-3">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
-          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+          <h3 className="text-sm font-semibold">{title}</h3>
+          <div className="mw-muted flex flex-wrap items-center gap-3 text-xs">
             {series.map((sr) => (
               <span key={sr.key} className="inline-flex items-center gap-1.5">
                 <span
@@ -165,21 +165,30 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
               </span>
             ))}
             {catchUpRect && (
-              <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
-                <span className="inline-block h-2.5 w-2.5 rounded-xs bg-emerald-500/25 border border-emerald-500/50" />
+              <span
+                className="inline-flex items-center gap-1.5 font-medium"
+                style={{ color: 'var(--mw-sync)' }}
+              >
+                <span
+                  className="inline-block h-2.5 w-2.5 rounded-xs border"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--mw-sync) 20%, transparent)',
+                    borderColor: 'color-mix(in srgb, var(--mw-sync) 55%, transparent)',
+                  }}
+                />
                 <span>Synced on last connect</span>
               </span>
             )}
           </div>
         </div>
 
-        <div className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
+        <div className="mw-muted font-mono text-xs tabular-nums">
           {activeSample && activePrimaryVal !== null ? (
             <>
-              <span className="font-semibold text-slate-900 dark:text-slate-100">
+              <span className="font-semibold" style={{ color: 'var(--mw-ink)' }}>
                 {activePrimaryVal.toFixed(decimals)} {unit}
               </span>
-              <span className="mx-1.5 text-slate-400">·</span>
+              <span className="mx-1.5 opacity-60">·</span>
               <span>{formatTimestamp(activeSample.timestamp)}</span>
             </>
           ) : (
@@ -204,8 +213,7 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
             y={padT}
             width={catchUpRect.width}
             height={plotH}
-            fill="currentColor"
-            className="text-emerald-500/12 dark:text-emerald-400/15"
+            style={{ fill: 'var(--mw-sync)', fillOpacity: 0.13 }}
           />
         )}
 
@@ -216,14 +224,16 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
               x2={width - padR}
               y1={tick.y}
               y2={tick.y}
-              className="stroke-slate-200 dark:stroke-slate-800"
+              style={{ stroke: 'var(--mw-border)' }}
+              strokeOpacity={0.7}
               strokeWidth={1}
             />
             <text
               x={padL - 8}
               y={tick.y + 4}
               textAnchor="end"
-              className="fill-slate-500 font-mono text-[11px] dark:fill-slate-400"
+              className="font-mono text-[11px]"
+              style={{ fill: 'var(--mw-ink-muted)' }}
             >
               {tick.val.toFixed(decimals)}
             </text>
@@ -236,7 +246,8 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
             x={tick.x}
             y={height - 7}
             textAnchor={tick.frac === 0 ? 'start' : tick.frac === 1 ? 'end' : 'middle'}
-            className="fill-slate-500 font-mono text-[11px] dark:fill-slate-400"
+            className="font-mono text-[11px]"
+            style={{ fill: 'var(--mw-ink-muted)' }}
           >
             {tick.label}
           </text>

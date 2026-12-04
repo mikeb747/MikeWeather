@@ -1,7 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Moon, Sun, Trash2 } from 'lucide-react';
+import { Download, Settings, Trash2 } from 'lucide-react';
 import { TelemetryChart, type ChartSeriesDef } from './components/TelemetryChart';
+import { ThemeSettingsModal } from './components/ThemeSettingsModal';
 import { WifiSyncPanel } from './components/WifiSyncPanel';
+import {
+  applyAppearanceToDocument,
+  getAccentPalette,
+  loadAppearance,
+  saveAppearance,
+  THEME_STYLES,
+  type AppearanceSettings,
+} from './lib/themeConfig';
 import {
   clearLocalArchive,
   computePressureTrend,
@@ -12,8 +21,8 @@ import {
   loadStoredSamples,
   loadSyncSessions,
   loadWatermark,
-  parseLivePayload,
   mergeSamples,
+  parseLivePayload,
   samplesToCsv,
   saveStoredSamples,
   saveSyncSessions,
@@ -37,37 +46,18 @@ const RANGE_OPTIONS: RangeOption[] = [
   { key: '60d', label: '60 days', days: 60 },
 ];
 
-const TEMPERATURE_SERIES: ChartSeriesDef[] = [
-  { key: 'tavg', label: 'Avg Temp', color: '#ea580c', getValue: (s) => s.tavg },
-  { key: 't1', label: 'T1 (DHT11)', color: '#d97706', dashed: true, getValue: (s) => s.t1 },
-  { key: 't2', label: 'T2 (DHT11)', color: '#0284c7', dashed: true, getValue: (s) => s.t2 },
-  { key: 't3', label: 'T3 (BMP180)', color: '#7c3aed', dashed: true, getValue: (s) => s.t3 },
-];
-
-const PRESSURE_SERIES: ChartSeriesDef[] = [
-  {
-    key: 'sealevel',
-    label: 'Sea-level Pressure',
-    color: '#4f46e5',
-    getValue: (s) => s.sealevel ?? s.pressure,
-  },
-];
-
-const HUMIDITY_SERIES: ChartSeriesDef[] = [
-  { key: 'havg', label: 'Avg RH', color: '#0284c7', getValue: (s) => s.havg },
-  { key: 'h1', label: 'RH1 (DHT11)', color: '#0891b2', dashed: true, getValue: (s) => s.h1 },
-  { key: 'h2', label: 'RH2 (DHT11)', color: '#db2777', dashed: true, getValue: (s) => s.h2 },
-];
-
 function formatNum(value: number | null | undefined, decimals: number): string {
   return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(decimals) : '--';
 }
 
 export function App() {
-  const [darkMode, setDarkMode] = useState<boolean>(() => {
+  const [appearance, setAppearance] = useState<AppearanceSettings>(() => loadAppearance());
+  const [systemDark, setSystemDark] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
   });
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+
   const [stationMode, setStationMode] = useState<StationMode>('simulator');
   const [espUrl, setEspUrl] = useState<string>('http://192.168.4.1');
   const [wifiConnected, setWifiConnected] = useState<boolean>(true);
@@ -99,8 +89,57 @@ export function App() {
   const syncingRef = useRef(false);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', darkMode);
-  }, [darkMode]);
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!media) return;
+    const listener = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    media.addEventListener('change', listener);
+    return () => media.removeEventListener('change', listener);
+  }, []);
+
+  const isDark =
+    appearance.colorMode === 'dark' || (appearance.colorMode === 'system' && systemDark);
+
+  useEffect(() => {
+    applyAppearanceToDocument(appearance, isDark);
+    saveAppearance(appearance);
+  }, [appearance, isDark]);
+
+  const activePalette = useMemo(() => getAccentPalette(appearance.accent), [appearance.accent]);
+  const activeThemeMeta = useMemo(
+    () => THEME_STYLES.find((t) => t.id === appearance.themeStyle) ?? THEME_STYLES[0],
+    [appearance.themeStyle]
+  );
+
+  const temperatureSeries = useMemo<ChartSeriesDef[]>(
+    () => [
+      { key: 'tavg', label: 'Avg Temp', color: activePalette.temp, getValue: (s) => s.tavg },
+      { key: 't1', label: 'T1 (DHT11)', color: activePalette.t1, dashed: true, getValue: (s) => s.t1 },
+      { key: 't2', label: 'T2 (DHT11)', color: activePalette.t2, dashed: true, getValue: (s) => s.t2 },
+      { key: 't3', label: 'T3 (BMP180)', color: activePalette.t3, dashed: true, getValue: (s) => s.t3 },
+    ],
+    [activePalette]
+  );
+
+  const pressureSeries = useMemo<ChartSeriesDef[]>(
+    () => [
+      {
+        key: 'sealevel',
+        label: 'Sea-level Pressure',
+        color: activePalette.pressure,
+        getValue: (s) => s.sealevel ?? s.pressure,
+      },
+    ],
+    [activePalette]
+  );
+
+  const humiditySeries = useMemo<ChartSeriesDef[]>(
+    () => [
+      { key: 'havg', label: 'Avg RH', color: activePalette.humidity, getValue: (s) => s.havg },
+      { key: 'h1', label: 'RH1 (DHT11)', color: activePalette.h1, dashed: true, getValue: (s) => s.h1 },
+      { key: 'h2', label: 'RH2 (DHT11)', color: activePalette.h2, dashed: true, getValue: (s) => s.h2 },
+    ],
+    [activePalette]
+  );
 
   const activeBaseUrl = stationMode === 'simulator' ? '' : espUrl.trim();
 
@@ -174,12 +213,10 @@ export function App() {
     }
   }, [activeBaseUrl, refreshSimStatus, stationMode]);
 
-  // Initial connect & sync on mount
   useEffect(() => {
     void performSync();
   }, [performSync]);
 
-  // Automatic catch-up sync when browser reports Wi-Fi/network reconnects
   useEffect(() => {
     if (!autoSyncOnReconnect) return;
     const handleOnline = () => {
@@ -191,7 +228,6 @@ export function App() {
     return () => window.removeEventListener('online', handleOnline);
   }, [autoSyncOnReconnect, performSync, stationMode, wifiConnected]);
 
-  // Live 2-second sensor polling while connected to the ESP-12e
   useEffect(() => {
     if (!wifiConnected) return;
 
@@ -211,7 +247,6 @@ export function App() {
           if (status) nowMs = status.simNowMs;
         }
 
-        // Update latest live point smoothly when a 5-minute boundary passes
         const latestStored = samplesRef.current[samplesRef.current.length - 1];
         if (!latestStored || nowMs - latestStored.timestamp >= 300_000) {
           const liveSample = parseLivePayload(data, nowMs);
@@ -278,7 +313,9 @@ export function App() {
 
   const handleExport = (format: 'csv' | 'json') => {
     const content =
-      format === 'csv' ? samplesToCsv(samples) : JSON.stringify({ watermark, samples, sessions }, null, 2);
+      format === 'csv'
+        ? samplesToCsv(samples)
+        : JSON.stringify({ watermark, samples, sessions }, null, 2);
     const mime = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8';
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
@@ -310,7 +347,7 @@ export function App() {
   const simPendingCount = useMemo(() => {
     if (stationMode !== 'simulator' || wifiConnected || simEspSeq === null) return null;
     if (watermark.lastEspSeq === null) return simEspSeq;
-    if (simEspSeq < watermark.lastEspSeq) return simEspSeq; // ESP rebooted
+    if (simEspSeq < watermark.lastEspSeq) return simEspSeq;
     return Math.max(0, simEspSeq - watermark.lastEspSeq);
   }, [stationMode, wifiConnected, simEspSeq, watermark.lastEspSeq]);
 
@@ -323,55 +360,67 @@ export function App() {
   const displayH2 = liveData?.h2 ?? latestReading?.h2 ?? null;
   const displayStationP = liveData?.pressure ?? latestReading?.pressure ?? null;
   const displaySeaLevelP = liveData?.sealevel ?? latestReading?.sealevel ?? null;
-  const displaySensorCount = liveData?.tn ?? [displayT1, displayT2, displayT3].filter((v) => v !== null).length;
+  const displaySensorCount =
+    liveData?.tn ?? [displayT1, displayT2, displayT3].filter((v) => v !== null).length;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* Strict 3-zone Top Bar Contract */}
-      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-950/95">
+    <div className="mw-canvas min-h-screen">
+      {/* Top Bar */}
+      <header className="mw-header sticky top-0 z-20">
         <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-8 px-5 py-3.5">
           <a
             href="#overview"
-            className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 dark:text-slate-100"
+            className="text-base font-bold tracking-tight whitespace-nowrap shrink-0"
           >
             MikeWeather
           </a>
 
-          <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 md:flex dark:text-slate-400">
+          <nav className="mw-muted hidden items-center gap-6 text-sm font-medium md:flex">
             <a
               href="#overview"
-              className="whitespace-nowrap shrink-0 transition-colors hover:text-slate-900 dark:hover:text-slate-100"
+              className="whitespace-nowrap shrink-0 transition-opacity hover:opacity-100"
             >
               Overview
             </a>
             <a
               href="#history"
-              className="whitespace-nowrap shrink-0 transition-colors hover:text-slate-900 dark:hover:text-slate-100"
+              className="whitespace-nowrap shrink-0 transition-opacity hover:opacity-100"
             >
               History
             </a>
             <a
               href="#sync-log"
-              className="whitespace-nowrap shrink-0 transition-colors hover:text-slate-900 dark:hover:text-slate-100"
+              className="whitespace-nowrap shrink-0 transition-opacity hover:opacity-100"
             >
               Sync Log
             </a>
             <a
               href="#export"
-              className="whitespace-nowrap shrink-0 transition-colors hover:text-slate-900 dark:hover:text-slate-100"
+              className="whitespace-nowrap shrink-0 transition-opacity hover:opacity-100"
             >
               Archive
             </a>
           </nav>
 
-          <button
-            type="button"
-            onClick={wifiConnected ? () => void performSync() : handleConnectAndSync}
-            disabled={isSyncing}
-            className="rounded-lg bg-sky-600 px-4 py-2 text-xs font-medium text-white whitespace-nowrap shrink-0 transition-colors hover:bg-sky-700 disabled:opacity-50"
-          >
-            {isSyncing ? 'Syncing…' : wifiConnected ? 'Sync Now' : 'Connect & Sync'}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Open theme and colour settings"
+              title="Theme & colour settings"
+              className="mw-btn-secondary inline-flex h-9 w-9 items-center justify-center shrink-0"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={wifiConnected ? () => void performSync() : handleConnectAndSync}
+              disabled={isSyncing}
+              className="mw-btn-primary px-4 py-2 text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              {isSyncing ? 'Syncing…' : wifiConnected ? 'Sync Now' : 'Connect & Sync'}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -402,22 +451,23 @@ export function App() {
             onSimulateReboot={() => void handleSimulateReboot()}
           />
 
-          {/* Focal Telemetry Row: Average Temperature Anchor + 4 Sensor Cards */}
+          {/* Focal Telemetry Row */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            <section className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-6 lg:col-span-4 dark:border-slate-800 dark:bg-slate-900">
+            <section className="mw-card flex flex-col justify-between p-6 lg:col-span-4">
               <div>
-                <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Average Temperature
-                </div>
+                <div className="mw-muted text-xs font-medium">Average Temperature</div>
                 <div className="mt-2 flex items-baseline font-mono tabular-nums">
-                  <span className="text-5xl font-semibold tracking-tight text-orange-600 dark:text-orange-400">
+                  <span
+                    className="text-5xl font-semibold tracking-tight"
+                    style={{ color: 'var(--mw-temp)' }}
+                  >
                     {formatNum(displayTempAvg, 1)}
                   </span>
-                  <span className="ml-1.5 text-lg font-medium text-slate-400">°C</span>
+                  <span className="mw-muted ml-1.5 text-lg font-medium">°C</span>
                 </div>
               </div>
 
-              <div className="mt-5 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-slate-100 pt-3 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+              <div className="mw-divider mw-muted mt-5 flex flex-wrap items-center gap-x-2 gap-y-1 border-t pt-3 text-xs">
                 <span>
                   {displaySensorCount > 0
                     ? `Averaged across ${displaySensorCount} of 3 sensors`
@@ -435,78 +485,102 @@ export function App() {
             </section>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:col-span-8">
-              <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <section className="mw-card p-5">
+                <div className="mw-muted flex items-center justify-between text-xs">
                   <span>Sensor 1 · DHT11</span>
                   <span>{displayT1 === null && displayH1 === null ? 'No signal' : 'Nominal'}</span>
                 </div>
                 <div className="mt-3 flex items-baseline justify-between gap-4">
-                  <div className="font-mono text-2xl font-semibold tabular-nums text-orange-600 dark:text-orange-400">
+                  <div
+                    className="font-mono text-2xl font-semibold tabular-nums"
+                    style={{ color: 'var(--mw-temp)' }}
+                  >
                     {formatNum(displayT1, 1)}
-                    <span className="ml-1 text-xs font-normal text-slate-400">°C</span>
+                    <span className="mw-muted ml-1 text-xs font-normal">°C</span>
                   </div>
-                  <div className="font-mono text-xl font-semibold tabular-nums text-sky-600 dark:text-sky-400">
-                    <span className="mr-1 text-xs font-normal text-slate-400">RH</span>
+                  <div
+                    className="font-mono text-xl font-semibold tabular-nums"
+                    style={{ color: 'var(--mw-humidity)' }}
+                  >
+                    <span className="mw-muted mr-1 text-xs font-normal">RH</span>
                     {formatNum(displayH1, 0)}
-                    <span className="ml-0.5 text-xs font-normal text-slate-400">%</span>
+                    <span className="mw-muted ml-0.5 text-xs font-normal">%</span>
                   </div>
                 </div>
-                <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                <div className="mw-progress-track mt-3 h-1.5 w-full overflow-hidden rounded-full">
                   <div
-                    className="h-full rounded-full bg-sky-600 transition-all duration-300 dark:bg-sky-400"
-                    style={{ width: `${Math.max(0, Math.min(100, displayH1 ?? 0))}%` }}
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.max(0, Math.min(100, displayH1 ?? 0))}%`,
+                      backgroundColor: 'var(--mw-humidity)',
+                    }}
                   />
                 </div>
               </section>
 
-              <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <section className="mw-card p-5">
+                <div className="mw-muted flex items-center justify-between text-xs">
                   <span>Sensor 2 · DHT11</span>
                   <span>{displayT2 === null && displayH2 === null ? 'No signal' : 'Nominal'}</span>
                 </div>
                 <div className="mt-3 flex items-baseline justify-between gap-4">
-                  <div className="font-mono text-2xl font-semibold tabular-nums text-orange-600 dark:text-orange-400">
+                  <div
+                    className="font-mono text-2xl font-semibold tabular-nums"
+                    style={{ color: 'var(--mw-temp)' }}
+                  >
                     {formatNum(displayT2, 1)}
-                    <span className="ml-1 text-xs font-normal text-slate-400">°C</span>
+                    <span className="mw-muted ml-1 text-xs font-normal">°C</span>
                   </div>
-                  <div className="font-mono text-xl font-semibold tabular-nums text-sky-600 dark:text-sky-400">
-                    <span className="mr-1 text-xs font-normal text-slate-400">RH</span>
+                  <div
+                    className="font-mono text-xl font-semibold tabular-nums"
+                    style={{ color: 'var(--mw-humidity)' }}
+                  >
+                    <span className="mw-muted mr-1 text-xs font-normal">RH</span>
                     {formatNum(displayH2, 0)}
-                    <span className="ml-0.5 text-xs font-normal text-slate-400">%</span>
+                    <span className="mw-muted ml-0.5 text-xs font-normal">%</span>
                   </div>
                 </div>
-                <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                <div className="mw-progress-track mt-3 h-1.5 w-full overflow-hidden rounded-full">
                   <div
-                    className="h-full rounded-full bg-sky-600 transition-all duration-300 dark:bg-sky-400"
-                    style={{ width: `${Math.max(0, Math.min(100, displayH2 ?? 0))}%` }}
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.max(0, Math.min(100, displayH2 ?? 0))}%`,
+                      backgroundColor: 'var(--mw-humidity)',
+                    }}
                   />
                 </div>
               </section>
 
-              <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <section className="mw-card p-5">
+                <div className="mw-muted flex items-center justify-between text-xs">
                   <span>Sensor 3 · BMP180</span>
                   <span>{displayT3 === null ? 'No signal' : 'Nominal'}</span>
                 </div>
-                <div className="mt-3 font-mono text-2xl font-semibold tabular-nums text-orange-600 dark:text-orange-400">
+                <div
+                  className="mt-3 font-mono text-2xl font-semibold tabular-nums"
+                  style={{ color: 'var(--mw-temp)' }}
+                >
                   {formatNum(displayT3, 1)}
-                  <span className="ml-1 text-xs font-normal text-slate-400">°C</span>
+                  <span className="mw-muted ml-1 text-xs font-normal">°C</span>
                 </div>
-                <div className="mt-2 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                <div className="mw-muted mt-2 font-mono text-xs tabular-nums">
                   Station pressure: {formatNum(displayStationP, 1)} hPa
                 </div>
               </section>
 
-              <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <section className="mw-card p-5">
+                <div className="mw-muted flex items-center justify-between text-xs">
                   <span>Sea-Level Pressure</span>
                   <span>33 m altitude</span>
                 </div>
-                <div className="mt-3 font-mono text-2xl font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
+                <div
+                  className="mt-3 font-mono text-2xl font-semibold tabular-nums"
+                  style={{ color: 'var(--mw-pressure)' }}
+                >
                   {formatNum(displaySeaLevelP, 1)}
-                  <span className="ml-1 text-xs font-normal text-slate-400">hPa</span>
+                  <span className="mw-muted ml-1 text-xs font-normal">hPa</span>
                 </div>
-                <div className="mt-2 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                <div className="mw-muted mt-2 font-mono text-xs tabular-nums">
                   Trend: {pressureTrend.label}
                 </div>
               </section>
@@ -518,16 +592,14 @@ export function App() {
         <section id="history" className="scroll-mt-20 space-y-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-                Downloaded Sensor History
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
+              <h2 className="text-lg font-semibold tracking-tight">Downloaded Sensor History</h2>
+              <p className="mw-muted text-xs">
                 {visibleSamples.length} readings in selected window · Hover or click any chart to
                 inspect exact coordinates
               </p>
             </div>
 
-            <div className="inline-flex self-start rounded-lg border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-slate-900">
+            <div className="mw-segmented inline-flex self-start p-1">
               {RANGE_OPTIONS.map((opt) => (
                 <button
                   key={opt.key}
@@ -536,10 +608,8 @@ export function App() {
                     setRangeKey(opt.key);
                     setSelectedSample(null);
                   }}
-                  className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                    rangeKey === opt.key
-                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
-                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                  className={`px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                    rangeKey === opt.key ? 'mw-segmented-active' : 'mw-muted'
                   }`}
                 >
                   {opt.label}
@@ -555,7 +625,7 @@ export function App() {
               decimals={1}
               minSpan={3}
               samples={visibleSamples}
-              series={TEMPERATURE_SERIES}
+              series={temperatureSeries}
               rangeStartMs={rangeStartMs}
               rangeEndMs={referenceNowMs}
               catchUpWindow={lastCatchUpWindow}
@@ -569,7 +639,7 @@ export function App() {
               decimals={1}
               minSpan={4}
               samples={visibleSamples}
-              series={PRESSURE_SERIES}
+              series={pressureSeries}
               rangeStartMs={rangeStartMs}
               rangeEndMs={referenceNowMs}
               catchUpWindow={lastCatchUpWindow}
@@ -584,7 +654,7 @@ export function App() {
               minSpan={10}
               bounds={[0, 100]}
               samples={visibleSamples}
-              series={HUMIDITY_SERIES}
+              series={humiditySeries}
               rangeStartMs={rangeStartMs}
               rangeEndMs={referenceNowMs}
               catchUpWindow={lastCatchUpWindow}
@@ -594,16 +664,16 @@ export function App() {
           </div>
 
           {selectedSample && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3.5 text-xs dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                <span className="font-sans font-semibold text-slate-900 dark:text-slate-100">
-                  Selected Reading
-                </span>
+            <div className="mw-card flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-xs">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums">
+                <span className="font-sans font-semibold">Selected Reading</span>
                 <span>{formatTimestamp(selectedSample.timestamp)}</span>
                 <span>Tavg {formatNum(selectedSample.tavg, 1)} °C</span>
                 <span>RH {formatNum(selectedSample.havg, 0)} %</span>
-                <span>Pressure {formatNum(selectedSample.sealevel ?? selectedSample.pressure, 1)} hPa</span>
-                <span className="text-slate-400">
+                <span>
+                  Pressure {formatNum(selectedSample.sealevel ?? selectedSample.pressure, 1)} hPa
+                </span>
+                <span className="mw-muted">
                   Source: {selectedSample.source === 'history' ? 'ESP /history' : 'ESP /data'}
                   {selectedSample.seq !== undefined ? ` (#${selectedSample.seq})` : ''}
                 </span>
@@ -611,7 +681,8 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setSelectedSample(null)}
-                className="text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
+                className="text-xs font-medium hover:underline"
+                style={{ color: 'var(--mw-primary)' }}
               >
                 Clear selection
               </button>
@@ -620,10 +691,10 @@ export function App() {
 
           {/* Period Summary Table */}
           {summaries.length > 0 && (
-            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+            <div className="mw-card overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  <tr className="mw-divider mw-muted border-b">
                     <th className="px-5 py-3 font-medium">Channel ({activeRange.label})</th>
                     <th className="px-4 py-3 text-right font-medium">Average</th>
                     <th className="px-4 py-3 text-right font-medium">Minimum</th>
@@ -631,12 +702,10 @@ export function App() {
                     <th className="px-5 py-3 text-right font-medium">Samples</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                <tbody>
                   {summaries.map((row) => (
-                    <tr key={row.label} className="text-slate-700 dark:text-slate-300">
-                      <td className="px-5 py-2.5 font-medium text-slate-900 dark:text-slate-100">
-                        {row.label}
-                      </td>
+                    <tr key={row.label} className="mw-divider border-t first:border-t-0">
+                      <td className="px-5 py-2.5 font-medium">{row.label}</td>
                       <td className="px-4 py-2.5 text-right font-mono tabular-nums">
                         {row.avg.toFixed(row.decimals)} {row.unit}
                       </td>
@@ -646,7 +715,7 @@ export function App() {
                       <td className="px-4 py-2.5 text-right font-mono tabular-nums">
                         {row.max.toFixed(row.decimals)} {row.unit}
                       </td>
-                      <td className="px-5 py-2.5 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      <td className="mw-muted px-5 py-2.5 text-right font-mono tabular-nums">
                         {row.count}
                       </td>
                     </tr>
@@ -660,24 +729,22 @@ export function App() {
         {/* Section 3: Wi-Fi Sync Session Log */}
         <section id="sync-log" className="scroll-mt-20 space-y-3">
           <div>
-            <h2 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-              Wi-Fi Sync Session Log
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <h2 className="text-lg font-semibold tracking-tight">Wi-Fi Sync Session Log</h2>
+            <p className="mw-muted text-xs">
               Every reconnect records how much history was downloaded from the ESP-12e since the
               previous connection
             </p>
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+          <div className="mw-card overflow-x-auto">
             {sessions.length === 0 ? (
-              <div className="px-5 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+              <div className="mw-muted px-5 py-8 text-center text-xs">
                 No sync sessions recorded yet. Connect to MikeWeather Wi-Fi to download history.
               </div>
             ) : (
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  <tr className="mw-divider mw-muted border-b">
                     <th className="px-5 py-3 font-medium">Synced At</th>
                     <th className="px-4 py-3 font-medium">Request</th>
                     <th className="px-4 py-3 font-medium">Sync Type</th>
@@ -686,15 +753,13 @@ export function App() {
                     <th className="px-5 py-3 text-right font-medium">Sequence</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                <tbody>
                   {sessions.slice(0, 12).map((session) => (
-                    <tr key={session.id} className="text-slate-700 dark:text-slate-300">
-                      <td className="px-5 py-2.5 font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    <tr key={session.id} className="mw-divider border-t first:border-t-0">
+                      <td className="px-5 py-2.5 font-mono tabular-nums">
                         {formatTimestamp(session.syncedAtMs)}
                       </td>
-                      <td className="px-4 py-2.5 font-mono text-slate-600 dark:text-slate-400">
-                        {session.queryPath}
-                      </td>
+                      <td className="mw-muted px-4 py-2.5 font-mono">{session.queryPath}</td>
                       <td className="px-4 py-2.5">
                         {session.mode === 'incremental'
                           ? 'Incremental catch-up'
@@ -702,20 +767,22 @@ export function App() {
                             ? 'ESP reboot recovery'
                             : 'Initial full sync'}
                       </td>
-                      <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                        {session.timeAwaySec !== null ? formatDuration(session.timeAwaySec) : 'First sync'}
+                      <td className="mw-muted px-4 py-2.5 text-right font-mono tabular-nums">
+                        {session.timeAwaySec !== null
+                          ? formatDuration(session.timeAwaySec)
+                          : 'First sync'}
                       </td>
                       <td className="px-4 py-2.5 text-right font-mono tabular-nums">
-                        <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                        <span className="font-medium" style={{ color: 'var(--mw-sync)' }}>
                           +{session.addedCount} new
                         </span>
                         {session.duplicatesSkipped > 0 && (
-                          <span className="ml-1.5 text-slate-400">
+                          <span className="mw-muted ml-1.5">
                             ({session.duplicatesSkipped} skipped)
                           </span>
                         )}
                       </td>
-                      <td className="px-5 py-2.5 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      <td className="mw-muted px-5 py-2.5 text-right font-mono tabular-nums">
                         {session.fromSeq !== null && session.toSeq !== null
                           ? `#${session.fromSeq} → #${session.toSeq}`
                           : session.toSeq !== null
@@ -733,16 +800,13 @@ export function App() {
         {/* Section 4: Archive & Export */}
         <section
           id="export"
-          className="scroll-mt-20 flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 sm:flex-row sm:items-center dark:border-slate-800 dark:bg-slate-900"
+          className="mw-card scroll-mt-20 flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center"
         >
           <div className="space-y-1">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Local Archive & Export
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              60-day retention policy: full 5-minute detail for 30 days, 4-hour intervals for days
-              31–60. Android companion app and ESP-12e firmware share the exact same{' '}
-              <code className="font-mono">/history?after=&lt;seq&gt;</code> protocol.
+            <h2 className="text-sm font-semibold">Local Archive & Export</h2>
+            <p className="mw-muted text-xs">
+              60-day retention policy · Active theme: {activeThemeMeta.name} ·{' '}
+              {activePalette.name}
             </p>
           </div>
 
@@ -751,7 +815,7 @@ export function App() {
               type="button"
               onClick={() => handleExport('csv')}
               disabled={samples.length === 0}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-50 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="mw-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium whitespace-nowrap disabled:opacity-45"
             >
               <Download className="h-3.5 w-3.5" />
               <span>Export CSV</span>
@@ -760,24 +824,16 @@ export function App() {
               type="button"
               onClick={() => handleExport('json')}
               disabled={samples.length === 0}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-50 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="mw-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium whitespace-nowrap disabled:opacity-45"
             >
               <Download className="h-3.5 w-3.5" />
               <span>Export JSON</span>
             </button>
             <button
               type="button"
-              onClick={() => setDarkMode((d) => !d)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-              <span>{darkMode ? 'Light' : 'Dark'}</span>
-            </button>
-            <button
-              type="button"
               onClick={handleClearArchive}
               disabled={samples.length === 0 && sessions.length === 0}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3.5 py-2 text-xs font-medium text-rose-700 whitespace-nowrap transition-colors hover:bg-rose-50 disabled:opacity-45 dark:border-rose-900/60 dark:bg-slate-900 dark:text-rose-400 dark:hover:bg-rose-950/40"
+              className="mw-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-rose-600 whitespace-nowrap disabled:opacity-45 dark:text-rose-400"
             >
               <Trash2 className="h-3.5 w-3.5" />
               <span>Clear Archive</span>
@@ -785,6 +841,13 @@ export function App() {
           </div>
         </section>
       </main>
+
+      <ThemeSettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={appearance}
+        onChange={setAppearance}
+      />
     </div>
   );
 }
