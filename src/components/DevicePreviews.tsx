@@ -182,75 +182,202 @@ function fmt(v: number | null | undefined, dec: number): string {
   return typeof v === 'number' && Number.isFinite(v) ? v.toFixed(dec) : '--';
 }
 
-interface MiniSparkChartProps {
+interface ChartLineDef {
+  label: string;
+  color: string;
+  strokeWidth?: number;
+  getValue: (sample: WeatherSample) => number | null | undefined;
+}
+
+interface MultiLineChartProps {
   title: string;
   unit: string;
-  values: number[];
-  color: string;
+  samples: WeatherSample[];
+  series: ChartLineDef[];
+  rangeDays: number;
   mutedColor: string;
   borderColor: string;
 }
 
-const MiniSparkChart: React.FC<MiniSparkChartProps> = ({
+function formatAxisTick(tsMs: number, spanDays: number): string {
+  const d = new Date(tsMs);
+  if (spanDays <= 1) {
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+const MultiLineChart: React.FC<MultiLineChartProps> = ({
   title,
   unit,
-  values,
-  color,
+  samples,
+  series,
+  rangeDays,
   mutedColor,
   borderColor,
 }) => {
-  const valid = values.filter((v) => Number.isFinite(v));
-  const latest = valid.length ? valid[valid.length - 1] : null;
-  const minVal = valid.length ? Math.min(...valid) : 0;
-  const maxVal = valid.length ? Math.max(...valid) : 1;
-  const pad = Math.max(0.2, (maxVal - minVal) * 0.15);
-  const lo = minVal - pad;
-  const hi = maxVal + pad;
+  const allValues = useMemo(() => {
+    const vals: number[] = [];
+    for (const s of samples) {
+      for (const line of series) {
+        const v = line.getValue(s);
+        if (typeof v === 'number' && Number.isFinite(v)) vals.push(v);
+      }
+    }
+    return vals;
+  }, [samples, series]);
 
-  const w = 280;
-  const h = 78;
+  const minTs = samples.length ? samples[0].timestamp : Date.now() - rangeDays * 86_400_000;
+  const maxTs = samples.length ? samples[samples.length - 1].timestamp : Date.now();
+  const tsSpan = Math.max(1, maxTs - minTs);
 
-  const polyline = useMemo(() => {
-    if (valid.length < 2) return '';
-    return valid
-      .map((v, i) => {
-        const x = (i / (valid.length - 1)) * w;
-        const y = h - ((v - lo) / (hi - lo || 1)) * (h - 10) - 5;
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(' ');
-  }, [valid, lo, hi]);
+  const minVal = allValues.length ? Math.min(...allValues) : 0;
+  const maxVal = allValues.length ? Math.max(...allValues) : 1;
+  const span = Math.max(1.2, maxVal - minVal);
+  const lo = minVal - span * 0.1;
+  const hi = maxVal + span * 0.1;
+  const mid = (lo + hi) / 2;
 
-  const area = polyline ? `0,${h} ${polyline} ${w},${h}` : '';
+  const w = 296;
+  const h = 110;
+  const padL = 34;
+  const padR = 6;
+  const padT = 8;
+  const padB = 20;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+
+  const renderedSeries = useMemo(() => {
+    return series.map((line) => {
+      const pts: Array<{ x: number; y: number }> = [];
+      for (const s of samples) {
+        const v = line.getValue(s);
+        if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+        const fracX = samples.length === 1 ? 1 : (s.timestamp - minTs) / tsSpan;
+        const x = padL + fracX * plotW;
+        const y = padT + (1 - (v - lo) / (hi - lo || 1)) * plotH;
+        pts.push({ x, y });
+      }
+      return {
+        line,
+        pts,
+        polyline: pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' '),
+      };
+    });
+  }, [samples, series, minTs, tsSpan, lo, hi, plotW, plotH]);
+
+  const primaryLine = series[series.length - 1];
+  const latestPrimary = useMemo(() => {
+    for (let i = samples.length - 1; i >= 0; i -= 1) {
+      const v = primaryLine?.getValue(samples[i]);
+      if (typeof v === 'number' && Number.isFinite(v)) return v;
+    }
+    return null;
+  }, [samples, primaryLine]);
+
+  const xTicks = useMemo(() => {
+    return [0, 1 / 3, 2 / 3, 1].map((f, idx) => ({
+      x: padL + f * plotW,
+      label: idx === 3 ? 'Now' : formatAxisTick(minTs + f * tsSpan, rangeDays),
+      anchor: idx === 0 ? 'start' : idx === 3 ? 'end' : 'middle',
+    }));
+  }, [minTs, tsSpan, rangeDays, plotW]);
 
   return (
     <div>
       <div className="mb-1.5 flex items-baseline justify-between gap-2">
         <span className="text-[11px] font-semibold">{title}</span>
-        <span className="font-mono text-[11px] font-semibold tabular-nums" style={{ color }}>
-          {latest !== null ? `${latest.toFixed(1)} ${unit}` : '--'}
+        <span
+          className="font-mono text-[11px] font-semibold tabular-nums"
+          style={{ color: primaryLine?.color }}
+        >
+          {latestPrimary !== null ? `${latestPrimary.toFixed(1)} ${unit}` : '--'}
         </span>
       </div>
-      {valid.length < 2 ? (
+      {allValues.length === 0 ? (
         <div
-          className="flex h-[78px] items-center justify-center rounded-lg border text-[11px]"
+          className="flex h-[106px] items-center justify-center rounded-lg border text-[11px]"
           style={{ borderColor, color: mutedColor }}
         >
           Collecting readings…
         </div>
       ) : (
-        <div className="relative">
-          <svg viewBox={`0 0 ${w} ${h}`} className="h-[78px] w-full overflow-visible">
-            <line x1="0" y1="5" x2={w} y2="5" stroke={borderColor} strokeDasharray="2 3" strokeWidth="1" />
-            <line x1="0" y1={h / 2} x2={w} y2={h / 2} stroke={borderColor} strokeDasharray="2 3" strokeWidth="1" />
-            <line x1="0" y1={h - 2} x2={w} y2={h - 2} stroke={borderColor} strokeWidth="1" />
-            <polygon points={area} fill={color} opacity="0.14" />
-            <polyline fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" points={polyline} />
-          </svg>
-          <div className="mt-1 flex justify-between font-mono text-[10px] tabular-nums" style={{ color: mutedColor }}>
-            <span>Min {minVal.toFixed(1)}</span>
-            <span>Max {maxVal.toFixed(1)} {unit}</span>
-          </div>
+        <svg viewBox={`0 0 ${w} ${h}`} className="h-[112px] w-full overflow-visible">
+          {[hi, mid, lo].map((val, idx) => {
+            const y = padT + (idx / 2) * plotH;
+            return (
+              <g key={idx}>
+                <line
+                  x1={padL}
+                  y1={y}
+                  x2={w - padR}
+                  y2={y}
+                  stroke={borderColor}
+                  strokeDasharray={idx === 2 ? undefined : '2 3'}
+                  strokeWidth="1"
+                />
+                <text
+                  x={padL - 4}
+                  y={y + 3}
+                  textAnchor="end"
+                  fill={mutedColor}
+                  fontSize="8.5"
+                  fontFamily="ui-monospace, monospace"
+                >
+                  {val.toFixed(1)}
+                </text>
+              </g>
+            );
+          })}
+
+          {renderedSeries.map(({ line, pts, polyline }) =>
+            pts.length >= 2 ? (
+              <polyline
+                key={line.label}
+                fill="none"
+                stroke={line.color}
+                strokeWidth={line.strokeWidth ?? 1.8}
+                strokeLinejoin="round"
+                strokeLinecap="round"
+                points={polyline}
+              />
+            ) : pts.length === 1 ? (
+              <circle
+                key={line.label}
+                cx={pts[0].x}
+                cy={pts[0].y}
+                r="2.8"
+                fill={line.color}
+              />
+            ) : null
+          )}
+
+          {xTicks.map((t, idx) => (
+            <text
+              key={idx}
+              x={t.x}
+              y={h - 4}
+              textAnchor={t.anchor as 'start' | 'middle' | 'end'}
+              fill={mutedColor}
+              fontSize="8.5"
+              fontFamily="ui-monospace, monospace"
+            >
+              {t.label}
+            </text>
+          ))}
+        </svg>
+      )}
+      {series.length > 1 && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px]">
+          {series.map((line) => (
+            <span key={line.label} className="inline-flex items-center gap-1 font-medium">
+              <span
+                className="inline-block h-2 w-2 rounded-full"
+                style={{ backgroundColor: line.color }}
+              />
+              <span>{line.label}</span>
+            </span>
+          ))}
         </div>
       )}
     </div>
@@ -522,32 +649,40 @@ export const AndroidApkPreview: React.FC<AndroidApkPreviewProps> = ({
   const t3 = liveData?.t3 ?? latest?.t3 ?? null;
   const h1 = liveData?.h1 ?? latest?.h1 ?? null;
   const h2 = liveData?.h2 ?? latest?.h2 ?? null;
+  const havg =
+    h1 !== null && h2 !== null
+      ? (h1 + h2) / 2
+      : h1 ?? h2 ?? latest?.havg ?? null;
+  const stationPressure = liveData?.pressure ?? latest?.pressure ?? null;
   const sealevel = liveData?.sealevel ?? latest?.sealevel ?? null;
+  const co2 = liveData?.co2 ?? latest?.co2 ?? null;
   const sensorCount = [t1, t2, t3].filter((v) => v !== null).length;
+
+  const rangeDays =
+    rangeLabel === '24 hours' ? 1 : rangeLabel === '7 days' ? 7 : rangeLabel === '30 days' ? 30 : 60;
 
   const filteredSamples = useMemo(() => {
     if (!samples.length) return [];
-    const days =
-      rangeLabel === '24 hours' ? 1 : rangeLabel === '7 days' ? 7 : rangeLabel === '30 days' ? 30 : 60;
     const endMs = samples[samples.length - 1].timestamp;
-    const startMs = endMs - days * 24 * 60 * 60 * 1000;
+    const startMs = endMs - rangeDays * 24 * 60 * 60 * 1000;
     return samples.filter((s) => s.timestamp >= startMs);
-  }, [samples, rangeLabel]);
+  }, [samples, rangeDays]);
 
-  const tempSeries = useMemo(
-    () =>
-      filteredSamples
-        .map((s) => s.tavg)
-        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v)),
-    [filteredSamples]
+  const tempChartSeries = useMemo<ChartLineDef[]>(
+    () => [
+      { label: 'T1', color: '#E8590C', strokeWidth: 1.4, getValue: (s) => s.t1 },
+      { label: 'T2', color: '#1C7ED6', strokeWidth: 1.4, getValue: (s) => s.t2 },
+      { label: 'T3', color: '#9C36B5', strokeWidth: 1.4, getValue: (s) => s.t3 },
+      { label: 'T(avg)', color: '#2B8A3E', strokeWidth: 2.4, getValue: (s) => s.tavg },
+    ],
+    []
   );
 
-  const pressureSeries = useMemo(
-    () =>
-      filteredSamples
-        .map((s) => s.sealevel)
-        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v)),
-    [filteredSamples]
+  const pressureChartSeries = useMemo<ChartLineDef[]>(
+    () => [
+      { label: 'Sea-level', color: palette.pressure, strokeWidth: 2.1, getValue: (s) => s.sealevel },
+    ],
+    [palette.pressure]
   );
 
   const displayedPw =
@@ -635,26 +770,67 @@ export const AndroidApkPreview: React.FC<AndroidApkPreviewProps> = ({
             )}
 
             <div className="space-y-3">
-              {/* Hero Avg Temperature Card */}
-              <div className="p-4" style={cardStyle}>
+              {/* Top Station Averages Card */}
+              <div className="space-y-2.5 p-4" style={cardStyle}>
                 <div className="flex items-center justify-between text-[11px]" style={{ color: phoneTokens.muted }}>
-                  <span className="font-medium">Average Temperature</span>
+                  <span className="font-medium">Station Averages</span>
                   <span>Updated just now</span>
                 </div>
-                <div className="mt-1 flex items-baseline font-mono tabular-nums">
-                  <span className="text-4xl font-bold" style={{ color: palette.temp }}>
-                    {fmt(tavg, 1)}
-                  </span>
-                  <span className="ml-1 text-base" style={{ color: phoneTokens.muted }}>
-                    °C
-                  </span>
+
+                <div className="flex items-end justify-between gap-3">
+                  <div className="flex items-baseline font-mono tabular-nums">
+                    <span className="text-4xl font-bold leading-none" style={{ color: palette.temp }}>
+                      {fmt(tavg, 1)}
+                    </span>
+                    <span className="ml-1 text-base" style={{ color: phoneTokens.muted }}>
+                      °C
+                    </span>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[10px]" style={{ color: phoneTokens.muted }}>
+                      Elevation
+                    </div>
+                    <div className="font-mono text-sm font-semibold tabular-nums">
+                      {Math.round(stationConfig.altitude)} m
+                    </div>
+                  </div>
                 </div>
-                <div className="mt-1 text-[11px]" style={{ color: phoneTokens.muted }}>
-                  Averaged across {sensorCount} of 3 sensors
+
+                <div className="grid grid-cols-2 gap-3 pt-0.5">
+                  <div>
+                    <div className="text-[10px]" style={{ color: phoneTokens.muted }}>
+                      Avg Humidity
+                    </div>
+                    <div className="font-mono text-sm font-bold tabular-nums" style={{ color: palette.humidity }}>
+                      {fmt(havg, 1)} %
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px]" style={{ color: phoneTokens.muted }}>
+                      Avg Pressure
+                    </div>
+                    <div className="font-mono text-sm font-bold tabular-nums" style={{ color: palette.pressure }}>
+                      {fmt(stationPressure, 1)} hPa
+                    </div>
+                  </div>
+                  {co2 !== null && (
+                    <div>
+                      <div className="text-[10px]" style={{ color: phoneTokens.muted }}>
+                        CO₂
+                      </div>
+                      <div className="font-mono text-sm font-bold tabular-nums text-emerald-600">
+                        {fmt(co2, 0)} ppm
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="text-[10px]" style={{ color: phoneTokens.muted }}>
+                  Averaged across {sensorCount} of 3 sensors · Station (uncorrected) pressure
                 </div>
               </div>
 
-              {/* 2x2 Sensor Grid */}
+              {/* 2x2 Individual Sensor Grid */}
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="p-3" style={cardStyle}>
                   <div className="text-[10px]" style={{ color: phoneTokens.muted }}>
@@ -699,8 +875,11 @@ export const AndroidApkPreview: React.FC<AndroidApkPreviewProps> = ({
                   <div className="mt-1 font-mono text-lg font-bold tabular-nums" style={{ color: palette.temp }}>
                     {fmt(t3, 1)} °C
                   </div>
-                  <div className="mt-1 text-[11px]" style={{ color: phoneTokens.muted }}>
-                    Altitude {Math.round(stationConfig.altitude)} m
+                  <div className="font-mono text-sm font-semibold tabular-nums" style={{ color: palette.pressure }}>
+                    {fmt(stationPressure, 1)} hPa
+                  </div>
+                  <div className="mt-0.5 text-[10px]" style={{ color: phoneTokens.muted }}>
+                    Uncorrected pressure
                   </div>
                 </div>
 
@@ -711,7 +890,10 @@ export const AndroidApkPreview: React.FC<AndroidApkPreviewProps> = ({
                   <div className="mt-1 font-mono text-lg font-bold tabular-nums" style={{ color: palette.pressure }}>
                     {fmt(sealevel, 1)} hPa
                   </div>
-                  <div className="mt-1 truncate text-[11px]" style={{ color: phoneTokens.muted }}>
+                  <div className="mt-0.5 text-[11px] font-medium">
+                    Altitude {Math.round(stationConfig.altitude)} m
+                  </div>
+                  <div className="truncate text-[10px]" style={{ color: phoneTokens.muted }}>
                     {pressureTrendLabel}
                   </div>
                 </div>
@@ -741,19 +923,21 @@ export const AndroidApkPreview: React.FC<AndroidApkPreviewProps> = ({
                     </button>
                   ))}
                 </div>
-                <MiniSparkChart
-                  title="Avg Temperature"
+                <MultiLineChart
+                  title="Temperature · Avg & Sensors"
                   unit="°C"
-                  values={tempSeries}
-                  color={palette.temp}
+                  samples={filteredSamples}
+                  series={tempChartSeries}
+                  rangeDays={rangeDays}
                   mutedColor={phoneTokens.muted}
                   borderColor={phoneTokens.border}
                 />
-                <MiniSparkChart
+                <MultiLineChart
                   title="Sea-Level Pressure"
                   unit="hPa"
-                  values={pressureSeries}
-                  color={palette.pressure}
+                  samples={filteredSamples}
+                  series={pressureChartSeries}
+                  rangeDays={rangeDays}
                   mutedColor={phoneTokens.muted}
                   borderColor={phoneTokens.border}
                 />

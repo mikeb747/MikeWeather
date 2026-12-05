@@ -176,7 +176,11 @@ export function parseHistoryPayload(
   const intervalSec = Math.max(1, Number(payload.interval) || 300);
   const sinceSec = Math.max(0, Number(payload.since) || 0);
   const temps = Array.isArray(payload.t) ? payload.t : [];
+  const t1s = Array.isArray(payload.t1) ? payload.t1 : [];
+  const t2s = Array.isArray(payload.t2) ? payload.t2 : [];
+  const t3s = Array.isArray(payload.t3) ? payload.t3 : [];
   const pressures = Array.isArray(payload.p) ? payload.p : [];
+  const rawPressures = Array.isArray(payload.praw) ? payload.praw : [];
   const humidities = Array.isArray(payload.h) ? payload.h : [];
   const count = Math.max(temps.length, pressures.length, humidities.length);
   const newestSeq = typeof payload.seq === 'number' ? payload.seq : undefined;
@@ -186,7 +190,11 @@ export function parseHistoryPayload(
 
   for (let i = 0; i < count; i += 1) {
     const tavg = finiteOrNull(temps[i]);
+    const t1 = finiteOrNull(t1s[i]);
+    const t2 = finiteOrNull(t2s[i]);
+    const t3 = finiteOrNull(t3s[i]);
     const sealevel = finiteOrNull(pressures[i]);
+    const rawPressure = finiteOrNull(rawPressures[i]) ?? sealevel;
     const havg = finiteOrNull(humidities[i]);
     if (tavg === null && sealevel === null && havg === null) continue;
 
@@ -197,14 +205,14 @@ export function parseHistoryPayload(
     const sampleSeq = newestSeq !== undefined ? newestSeq - (count - 1 - i) : undefined;
     samples.push({
       timestamp,
-      t1: null,
-      t2: null,
-      t3: null,
+      t1,
+      t2,
+      t3,
       tavg,
       h1: null,
       h2: null,
       havg,
-      pressure: sealevel,
+      pressure: rawPressure,
       sealevel,
       source: 'history',
       seq: sampleSeq,

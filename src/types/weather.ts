@@ -8,6 +8,7 @@ export interface EspDataPayload {
   h2: number | null;
   pressure: number | null;
   sealevel: number | null;
+  co2?: number | null;
   altitude?: number | null;
   epoch?: number | null;
   oled?: boolean;
@@ -23,7 +24,11 @@ export interface EspHistoryPayload {
   oldestSeq?: number;
   up?: number;
   t: Array<number | null>;
+  t1?: Array<number | null>;
+  t2?: Array<number | null>;
+  t3?: Array<number | null>;
   p: Array<number | null>;
+  praw?: Array<number | null>;
   h?: Array<number | null>;
 }
 
@@ -38,6 +43,7 @@ export interface WeatherSample {
   havg: number | null;
   pressure: number | null;
   sealevel: number | null;
+  co2?: number | null;
   source: 'history' | 'live';
   seq?: number;
 }

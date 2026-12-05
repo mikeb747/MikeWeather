@@ -118,11 +118,17 @@ class MainActivity : ComponentActivity() {
     private var showThemeSettings by mutableStateOf(false)
     private var initialWifiSsid by mutableStateOf("MikeWeather")
     private var passwordRevision by mutableStateOf(0)
-    private var connectedNetwork: Network? = null
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private lateinit var connectivityManager: ConnectivityManager
     private lateinit var wifiManager: WifiManager
     private lateinit var locationManager: LocationManager
+
+    private var connectedNetwork: Network?
+        get() = EspNetworkSession.connectedNetwork
+        set(value) { EspNetworkSession.connectedNetwork = value }
+
+    private var networkCallback: ConnectivityManager.NetworkCallback?
+        get() = EspNetworkSession.networkCallback
+        set(value) { EspNetworkSession.networkCallback = value }
     private var pendingSsid = "MikeWeather"
     private var pendingPassword = ""
     private var permissionAction: (() -> Unit)? = null
@@ -279,11 +285,17 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        networkCallback?.let {
-            connectivityManager.unregisterNetworkCallback(it)
+        if (isFinishing) {
+            networkCallback?.let {
+                try {
+                    connectivityManager.unregisterNetworkCallback(it)
+                } catch (_: Exception) {
+                    // Already unregistered
+                }
+            }
+            networkCallback = null
+            connectedNetwork = null
         }
-        networkCallback = null
-        connectedNetwork = null
         super.onDestroy()
     }
 
@@ -732,9 +744,15 @@ class MainActivity : ComponentActivity() {
         }
 }
 
+private object EspNetworkSession {
+    var connectedNetwork: Network? = null
+    var networkCallback: ConnectivityManager.NetworkCallback? = null
+}
+
 private data class ChartSeries(
     val label: String,
     val color: Color,
+    val strokeWidthDp: Float = 2f,
     val value: (WeatherSample) -> Double?
 )
 
@@ -828,21 +846,24 @@ private fun WeatherScreen(
     }
 
     val latest = samples.lastOrNull()
+    val latestDetailed = samples.lastOrNull {
+        it.t1 != null || it.t2 != null || it.t3 != null || it.stationPressure != null
+    } ?: latest
     val now = System.currentTimeMillis()
     val rangeStart = now - TimeUnit.DAYS.toMillis(historyRange.days.toLong())
     val visible = samples.filter {
         it.timestamp in rangeStart..now
     }
     val temperatureSeries = listOf(
-        ChartSeries("T1", tokens.palette.temp) { it.t1 },
-        ChartSeries("T2", tokens.palette.humidity) { it.t2 },
-        ChartSeries("T3", tokens.palette.pressure) { it.t3 },
-        ChartSeries("T(avg)", Color(0xFF2F9E44)) { it.tavg }
+        ChartSeries("T1", Color(0xFFE8590C), strokeWidthDp = 1.6f) { it.t1 },
+        ChartSeries("T2", Color(0xFF1C7ED6), strokeWidthDp = 1.6f) { it.t2 },
+        ChartSeries("T3", Color(0xFF9C36B5), strokeWidthDp = 1.6f) { it.t3 },
+        ChartSeries("T(avg)", Color(0xFF2B8A3E), strokeWidthDp = 2.8f) { it.tavg }
     )
     val humiditySeries = listOf(
-        ChartSeries("RH1", tokens.palette.humidity) { it.h1 },
-        ChartSeries("RH2", Color(0xFFE64980)) { it.h2 },
-        ChartSeries("RH(avg)", Color(0xFF0CA678)) { it.havg }
+        ChartSeries("RH1", tokens.palette.humidity, strokeWidthDp = 1.6f) { it.h1 },
+        ChartSeries("RH2", Color(0xFFE64980), strokeWidthDp = 1.6f) { it.h2 },
+        ChartSeries("RH(avg)", Color(0xFF0CA678), strokeWidthDp = 2.6f) { it.havg }
     )
 
     LaunchedEffect(onReload) {
@@ -984,16 +1005,16 @@ private fun WeatherScreen(
             }
         }
 
-        // Focal Telemetry Cards matching Web Preview (Avg Temp Hero + 2x2 Sensor Grid)
+        // Top Station Summary Card: Averaged Temp, Averaged (Uncorrected) Pressure, Averaged Humidity, Elevation (+ future CO2)
         ThemedCard {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "Average Temperature",
+                        "Station Averages",
                         style = MaterialTheme.typography.labelLarge,
                         color = tokens.mutedColor
                     )
@@ -1003,26 +1024,95 @@ private fun WeatherScreen(
                         color = tokens.mutedColor
                     )
                 }
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        latest?.tavg.display(1),
-                        fontSize = 46.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.palette.temp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        "°C",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = tokens.mutedColor,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            latest?.tavg.display(1),
+                            fontSize = 44.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.palette.temp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "°C",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = tokens.mutedColor,
+                            modifier = Modifier.padding(bottom = 7.dp)
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            "Elevation",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.mutedColor
+                        )
+                        Text(
+                            "%.0f m".format(stationConfig.altitude),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = tokens.inkColor
+                        )
+                    }
                 }
-                val activeSensorCount = listOf(latest?.t1, latest?.t2, latest?.t3).count { it != null }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Avg Humidity",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.mutedColor
+                        )
+                        Text(
+                            "${latest?.havg.display(1)} %",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.palette.humidity,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Avg Pressure",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.mutedColor
+                        )
+                        Text(
+                            "${latestDetailed?.stationPressure.display(1)} hPa",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.palette.pressure,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    if (latest?.co2 != null) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "CO₂",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.mutedColor
+                            )
+                            Text(
+                                "${latest.co2.display(0)} ppm",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF2B8A3E),
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+                val activeSensorCount = listOf(latestDetailed?.t1, latestDetailed?.t2, latestDetailed?.t3).count { it != null }
                 Text(
-                    if (activeSensorCount > 0) "Averaged across $activeSensorCount of 3 sensors"
+                    if (activeSensorCount > 0) "Averaged across $activeSensorCount of 3 sensors · Station (uncorrected) pressure"
                     else "Connect to ESP-12e Wi-Fi to load readings",
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.mutedColor
@@ -1030,6 +1120,7 @@ private fun WeatherScreen(
             }
         }
 
+        // Individual Sensor Cards (Sensor 1, Sensor 2, Sensor 3 + Sea-Level Pressure w/ Altitude)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1038,20 +1129,20 @@ private fun WeatherScreen(
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Sensor 1 · DHT11", style = MaterialTheme.typography.labelSmall, color = tokens.mutedColor)
                     Text(
-                        "${latest?.t1.display(1)} °C",
+                        "${latestDetailed?.t1.display(1)} °C",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = tokens.palette.temp,
                         fontFamily = FontFamily.Monospace
                     )
                     Text(
-                        "RH ${latest?.h1.display(0)} %",
+                        "RH ${latestDetailed?.h1.display(0)} %",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = tokens.palette.humidity,
                         fontFamily = FontFamily.Monospace
                     )
-                    val h1Frac = ((latest?.h1 ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
+                    val h1Frac = ((latestDetailed?.h1 ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1073,20 +1164,20 @@ private fun WeatherScreen(
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Sensor 2 · DHT11", style = MaterialTheme.typography.labelSmall, color = tokens.mutedColor)
                     Text(
-                        "${latest?.t2.display(1)} °C",
+                        "${latestDetailed?.t2.display(1)} °C",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = tokens.palette.temp,
                         fontFamily = FontFamily.Monospace
                     )
                     Text(
-                        "RH ${latest?.h2.display(0)} %",
+                        "RH ${latestDetailed?.h2.display(0)} %",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = tokens.palette.humidity,
                         fontFamily = FontFamily.Monospace
                     )
-                    val h2Frac = ((latest?.h2 ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
+                    val h2Frac = ((latestDetailed?.h2 ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1114,14 +1205,21 @@ private fun WeatherScreen(
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Sensor 3 · BMP180", style = MaterialTheme.typography.labelSmall, color = tokens.mutedColor)
                     Text(
-                        "${latest?.t3.display(1)} °C",
+                        "${latestDetailed?.t3.display(1)} °C",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = tokens.palette.temp,
                         fontFamily = FontFamily.Monospace
                     )
                     Text(
-                        "Altitude %.0f m".format(stationConfig.altitude),
+                        "${latestDetailed?.stationPressure.display(1)} hPa",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.palette.pressure,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        "Uncorrected pressure",
                         style = MaterialTheme.typography.bodySmall,
                         color = tokens.mutedColor
                     )
@@ -1136,6 +1234,12 @@ private fun WeatherScreen(
                         fontWeight = FontWeight.Bold,
                         color = tokens.palette.pressure,
                         fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        "Altitude %.0f m".format(stationConfig.altitude),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = tokens.inkColor
                     )
                     Text(
                         pressureTrend(samples, now, samplingIntervalMinutes),
@@ -1633,8 +1737,14 @@ private fun SelectedReadingCard(sample: WeatherSample) {
                 "T1 ${sample.t1.display(1)} °C · T2 ${sample.t2.display(1)} °C · " +
                     "T3 ${sample.t3.display(1)} °C · T(avg) ${sample.tavg.display(1)} °C"
             )
-            Text("RH1 ${sample.h1.display(0)} % · RH2 ${sample.h2.display(0)} %")
-            Text("Pressure ${sample.pressure.display(1)} hPa")
+            Text(
+                "RH1 ${sample.h1.display(0)} % · RH2 ${sample.h2.display(0)} % · RH(avg) ${sample.havg.display(1)} %"
+            )
+            Text(
+                "Sea-level ${sample.pressure.display(1)} hPa" +
+                    (sample.stationPressure?.let { " · Uncorrected ${it.display(1)} hPa" } ?: "") +
+                    (sample.co2?.let { " · CO₂ ${it.display(0)} ppm" } ?: "")
+            )
         }
     }
 }
@@ -1811,8 +1921,17 @@ private fun WeatherChart(
             return@Canvas
         }
         val allValues = series.flatMap { line -> samples.mapNotNull(line.value) }
-        var low = if (humidity) 0.0 else (allValues.minOrNull() ?: 0.0)
-        var high = if (humidity) 100.0 else (allValues.maxOrNull() ?: 1.0)
+        if (allValues.isEmpty()) {
+            drawContext.canvas.nativeCanvas.drawText(
+                "No readings in range",
+                left,
+                size.height / 2,
+                android.graphics.Paint().apply { color = label.toArgb(); textSize = 13.sp.toPx() }
+            )
+            return@Canvas
+        }
+        var low = if (humidity) 0.0 else allValues.min()
+        var high = if (humidity) 100.0 else allValues.max()
         if (!humidity) {
             if (high - low < 2.0) {
                 low -= 1.0
@@ -1828,44 +1947,41 @@ private fun WeatherChart(
             textAlign = android.graphics.Paint.Align.RIGHT
         }
         for (i in 0..2) {
-            val fraction = i / 2f
-            val y = top + plotHeight * fraction
+            val fraction = i / 2.0
+            val y = top + plotHeight * fraction.toFloat()
             drawLine(grid, androidx.compose.ui.geometry.Offset(left, y), androidx.compose.ui.geometry.Offset(size.width - right, y))
             val value = high - (high - low) * fraction
+            val formattedY = if (humidity) value.toInt().toString() else "%.1f".format(value)
             drawContext.canvas.nativeCanvas.drawText(
-                value.toInt().toString(),
+                formattedY,
                 left - 6.dp.toPx(),
                 y + 4.dp.toPx(),
                 paint
             )
         }
-        val rangeDuration = (rangeEnd - rangeStart).coerceAtLeast(1L).toFloat()
+        val rangeDuration = (rangeEnd - rangeStart).coerceAtLeast(1L).toDouble()
         series.forEach { line ->
-            val path = Path()
-            var started = false
-            samples.forEach { sample ->
-                val value = line.value(sample)
-                if (value == null) {
-                    started = false
-                } else {
-                    val fraction = (sample.timestamp - rangeStart).coerceIn(0L, rangeDuration.toLong()) /
-                        rangeDuration
-                    val x = left + plotWidth * fraction
-                    val y = top + plotHeight * (1.0 - (value - low) / (high - low)).toFloat()
-                    if (!started) {
-                        path.moveTo(x, y)
-                        started = true
-                    } else {
-                        path.lineTo(x, y)
-                    }
-                }
+            val pts = samples.mapNotNull { sample ->
+                val value = line.value(sample) ?: return@mapNotNull null
+                val fraction = ((sample.timestamp - rangeStart).coerceIn(0L, rangeEnd - rangeStart).toDouble() / rangeDuration).toFloat()
+                val x = left + plotWidth * fraction
+                val y = top + plotHeight * (1.0 - (value - low) / (high - low)).toFloat()
+                androidx.compose.ui.geometry.Offset(x, y)
             }
-            drawPath(path, line.color, style = Stroke(width = 2.dp.toPx()))
+            if (pts.size >= 2) {
+                val path = Path()
+                pts.forEachIndexed { idx, pt ->
+                    if (idx == 0) path.moveTo(pt.x, pt.y) else path.lineTo(pt.x, pt.y)
+                }
+                drawPath(path, line.color, style = Stroke(width = line.strokeWidthDp.dp.toPx()))
+            } else if (pts.size == 1) {
+                drawCircle(color = line.color, radius = 3.5.dp.toPx(), center = pts.first())
+            }
         }
         selectedTimestamp
             ?.takeIf { it in rangeStart..rangeEnd }
             ?.let { timestamp ->
-                val fraction = (timestamp - rangeStart).toFloat() / rangeDuration
+                val fraction = ((timestamp - rangeStart).toDouble() / rangeDuration).toFloat()
                 val x = left + plotWidth * fraction
                 drawLine(
                     selectedColor,
@@ -1874,19 +1990,31 @@ private fun WeatherChart(
                     strokeWidth = 1.5.dp.toPx()
                 )
             }
-        val axisPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = label.toArgb()
-            textSize = 10.sp.toPx()
+        val spanDays = TimeUnit.MILLISECONDS.toDays(rangeEnd - rangeStart)
+        val xFmt = DateTimeFormatter.ofPattern(if (spanDays <= 1) "HH:mm" else "MMM d")
+            .withZone(ZoneId.systemDefault())
+        val tickCount = 4
+        for (i in 0 until tickCount) {
+            val frac = i / (tickCount - 1).toDouble()
+            val tickTs = rangeStart + ((rangeEnd - rangeStart) * frac).toLong()
+            val tickX = left + plotWidth * frac.toFloat()
+            val tickText = if (i == tickCount - 1) "Now" else xFmt.format(Instant.ofEpochMilli(tickTs))
+            val axisPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = label.toArgb()
+                textSize = 10.sp.toPx()
+                textAlign = when (i) {
+                    0 -> android.graphics.Paint.Align.LEFT
+                    tickCount - 1 -> android.graphics.Paint.Align.RIGHT
+                    else -> android.graphics.Paint.Align.CENTER
+                }
+            }
+            drawContext.canvas.nativeCanvas.drawText(
+                tickText,
+                tickX,
+                size.height - 4.dp.toPx(),
+                axisPaint
+            )
         }
-        val rangeLabel = TimeUnit.MILLISECONDS.toDays(rangeEnd - rangeStart)
-        val startLabel = if (rangeLabel <= 1) "24h ago" else "${rangeLabel}d ago"
-        drawContext.canvas.nativeCanvas.drawText(startLabel, left, size.height - 4.dp.toPx(), axisPaint)
-        drawContext.canvas.nativeCanvas.drawText(
-            "now",
-            size.width - right - 22.dp.toPx(),
-            size.height - 4.dp.toPx(),
-            axisPaint
-        )
     }
 }
 

@@ -138,7 +138,11 @@ function simNowMs(): number {
 
 // Ring buffers matching MikeWeather.ino (values at 0.1 resolution)
 const histT: Array<number | null> = new Array(HIST_SIZE).fill(null);
+const histT1: Array<number | null> = new Array(HIST_SIZE).fill(null);
+const histT2: Array<number | null> = new Array(HIST_SIZE).fill(null);
+const histT3: Array<number | null> = new Array(HIST_SIZE).fill(null);
 const histP: Array<number | null> = new Array(HIST_SIZE).fill(null);
+const histRawP: Array<number | null> = new Array(HIST_SIZE).fill(null);
 const histH: Array<number | null> = new Array(HIST_SIZE).fill(null);
 let histHead = 0;
 let histCount = 0;
@@ -164,12 +168,12 @@ function sampleEnvironmentAt(timestampMs: number, network?: SimulatedWifiNetwork
   const baseSeaLevel =
     1014.6 + pressOffset + 2.7 * Math.sin(hours * 0.21) + 0.95 * Math.cos(hours * 0.62);
 
-  const jitter1 = 0.14 * Math.sin(timestampMs / 7000);
-  const jitter2 = 0.14 * Math.cos(timestampMs / 9000);
-  const jitter3 = 0.09 * Math.sin(timestampMs / 11000);
+  const jitter1 = 0.22 * Math.sin(timestampMs / 7000);
+  const jitter2 = 0.22 * Math.cos(timestampMs / 9000);
+  const jitter3 = 0.14 * Math.sin(timestampMs / 11000);
 
-  const t1 = roundTo(baseTemp + 0.12 + jitter1, 1);
-  const t2 = roundTo(baseTemp - 0.18 + jitter2, 1);
+  const t1 = roundTo(baseTemp + 0.35 + jitter1, 1);
+  const t2 = roundTo(baseTemp - 0.42 + jitter2, 1);
   const t3 = roundTo(baseTemp + 0.08 + jitter3, 1);
 
   const validTemps = [t1, t2, t3];
@@ -191,7 +195,11 @@ function sampleEnvironmentAt(timestampMs: number, network?: SimulatedWifiNetwork
 
 function recordHistory(sample: SensorState): void {
   histT[histHead] = sample.tavg;
+  histT1[histHead] = sample.t1;
+  histT2[histHead] = sample.t2;
+  histT3[histHead] = sample.t3;
   histP[histHead] = sample.sealevel;
+  histRawP[histHead] = sample.pressure;
   histH[histHead] = sample.havg;
   histHead = (histHead + 1) % HIST_SIZE;
   if (histCount < HIST_SIZE) {
@@ -202,7 +210,11 @@ function recordHistory(sample: SensorState): void {
 
 function seedHistory(nowMs: number, sampleCount = 72): void {
   histT.fill(null);
+  histT1.fill(null);
+  histT2.fill(null);
+  histT3.fill(null);
   histP.fill(null);
+  histRawP.fill(null);
   histH.fill(null);
   histHead = 0;
   histCount = 0;
@@ -458,13 +470,21 @@ async function startServer(): Promise<void> {
 
     const oldest = (histHead - histCount + HIST_SIZE) % HIST_SIZE;
     const t: Array<number | null> = [];
+    const t1: Array<number | null> = [];
+    const t2: Array<number | null> = [];
+    const t3: Array<number | null> = [];
     const p: Array<number | null> = [];
+    const praw: Array<number | null> = [];
     const h: Array<number | null> = [];
 
     for (let i = startOffset; i < histCount; i += 1) {
       const idx = (oldest + i) % HIST_SIZE;
       t.push(histT[idx]);
+      t1.push(histT1[idx]);
+      t2.push(histT2[idx]);
+      t3.push(histT3[idx]);
       p.push(histP[idx]);
+      praw.push(histRawP[idx]);
       h.push(histH[idx]);
     }
 
@@ -476,7 +496,11 @@ async function startServer(): Promise<void> {
       oldestSeq,
       up: Math.max(0, Math.floor((now - bootSimTimeMs) / 1000)),
       t,
+      t1,
+      t2,
+      t3,
       p,
+      praw,
       h,
     });
   });
