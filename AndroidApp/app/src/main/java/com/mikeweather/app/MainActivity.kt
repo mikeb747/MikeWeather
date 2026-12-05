@@ -19,18 +19,27 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -41,7 +50,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,12 +60,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -102,6 +112,12 @@ class MainActivity : ComponentActivity() {
     private var useGpsAltitude by mutableStateOf(true)
     private var configBusy by mutableStateOf(false)
     private var configStatus by mutableStateOf<String?>(null)
+    private var themeStyleId by mutableStateOf("google-2026")
+    private var accentPaletteId by mutableStateOf("sky-cobalt")
+    private var colorModeId by mutableStateOf("system")
+    private var showThemeSettings by mutableStateOf(false)
+    private var initialWifiSsid by mutableStateOf("MikeWeather")
+    private var passwordRevision by mutableStateOf(0)
     private var connectedNetwork: Network? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private lateinit var connectivityManager: ConnectivityManager
@@ -156,67 +172,101 @@ class MainActivity : ComponentActivity() {
         autoSyncAltitudeClock = WeatherSettings.autoSyncAltitudeAndClock(this)
         useGpsAltitude = WeatherSettings.useGpsAltitude(this)
         stationConfig = stationConfig.copy(altitude = savedAltitudeMeters)
+        themeStyleId = WeatherSettings.themeStyleId(this)
+        accentPaletteId = WeatherSettings.accentPaletteId(this)
+        colorModeId = WeatherSettings.colorModeId(this)
+        initialWifiSsid = WeatherSettings.lastWifiSsid(this)
+        pendingSsid = initialWifiSsid
         scheduleBackgroundFetch(samplingIntervalMinutes)
         setContent {
-            MaterialTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    WeatherScreen(
-                        samples = samples,
-                        knownHotspots = knownHotspots,
-                        availableHotspotRssi = availableHotspotRssi,
-                        currentWifiHostsData = currentWifiHostsData,
-                        dataHostFlagMessage = dataHostFlagMessage,
-                        showSwitchWifiPrompt = showSwitchWifiPrompt,
-                        onDismissSwitchPrompt = {
-                            showSwitchWifiPrompt = false
-                            promptDismissedForSession = true
+            MikeWeatherTheme(
+                styleId = themeStyleId,
+                accentId = accentPaletteId,
+                colorModeId = colorModeId
+            ) {
+                if (showThemeSettings) {
+                    ThemeSettingsDialog(
+                        selectedStyleId = themeStyleId,
+                        selectedAccentId = accentPaletteId,
+                        selectedColorModeId = colorModeId,
+                        onSelectStyle = {
+                            themeStyleId = it
+                            WeatherSettings.saveThemeStyleId(this, it)
                         },
-                        onOpenSwitchPrompt = {
-                            scanNearbyHotspots()
-                            showSwitchWifiPrompt = true
+                        onSelectAccent = {
+                            accentPaletteId = it
+                            WeatherSettings.saveAccentPaletteId(this, it)
                         },
-                        onScanHotspots = ::scanNearbyHotspots,
-                        onRemoveHotspot = ::removeKnownHotspot,
-                        status = status,
-                        busy = isBusy,
-                        lastUpdated = lastUpdated,
-                        onConnect = { ssid, password ->
-                            connectToEsp(ssid, password)
+                        onSelectColorMode = {
+                            colorModeId = it
+                            WeatherSettings.saveColorModeId(this, it)
                         },
-                        onSuggest = { ssid, password ->
-                            enableAutoConnect(ssid, password)
-                        },
-                        onRefresh = ::refresh,
-                        onReload = ::refreshHistory,
-                        samplingIntervalMinutes = samplingIntervalMinutes,
-                        onSamplingIntervalChanged = ::changeSamplingInterval,
-                        oledConfig = oledConfig,
-                        oledBusy = oledBusy,
-                        oledStatus = oledStatus,
-                        onLoadOled = ::loadOledConfig,
-                        onUpdateOled = ::updateOledConfig,
-                        stationConfig = stationConfig,
-                        savedAltitudeMeters = savedAltitudeMeters,
-                        autoSyncAltitudeClock = autoSyncAltitudeClock,
-                        useGpsAltitude = useGpsAltitude,
-                        configBusy = configBusy,
-                        configStatus = configStatus,
-                        onSaveManualAltitude = ::saveAndSyncAltitude,
-                        onGrabGpsAltitude = ::grabGpsAltitudeAndSync,
-                        onSyncClockNow = ::syncStationClockNow,
-                        onToggleAutoSyncConfig = { enabled ->
-                            autoSyncAltitudeClock = enabled
-                            WeatherSettings.setAutoSyncAltitudeAndClock(this, enabled)
-                        },
-                        onToggleUseGpsAltitude = { enabled ->
-                            useGpsAltitude = enabled
-                            WeatherSettings.setUseGpsAltitude(this, enabled)
-                        }
+                        onDismiss = { showThemeSettings = false }
                     )
                 }
+                WeatherScreen(
+                    samples = samples,
+                    knownHotspots = knownHotspots,
+                    availableHotspotRssi = availableHotspotRssi,
+                    currentWifiHostsData = currentWifiHostsData,
+                    dataHostFlagMessage = dataHostFlagMessage,
+                    showSwitchWifiPrompt = showSwitchWifiPrompt,
+                    onDismissSwitchPrompt = {
+                        showSwitchWifiPrompt = false
+                        promptDismissedForSession = true
+                    },
+                    onOpenSwitchPrompt = {
+                        scanNearbyHotspots()
+                        showSwitchWifiPrompt = true
+                    },
+                    onOpenThemeSettings = { showThemeSettings = true },
+                    onScanHotspots = ::scanNearbyHotspots,
+                    onRemoveHotspot = ::removeKnownHotspot,
+                    initialSsid = initialWifiSsid,
+                    passwordRevision = passwordRevision,
+                    getSavedPassword = { WeatherSettings.savedWifiPassword(this, it) },
+                    onForgetSavedPassword = { targetSsid ->
+                        WeatherSettings.removeWifiPassword(this, targetSsid)
+                        passwordRevision++
+                        status = "Cleared remembered password for $targetSsid."
+                    },
+                    onStatusMessage = { msg -> status = msg },
+                    status = status,
+                    busy = isBusy,
+                    lastUpdated = lastUpdated,
+                    onConnect = { ssid, password ->
+                        connectToEsp(ssid, password)
+                    },
+                    onSuggest = { ssid, password ->
+                        enableAutoConnect(ssid, password)
+                    },
+                    onRefresh = ::refresh,
+                    onReload = ::refreshHistory,
+                    samplingIntervalMinutes = samplingIntervalMinutes,
+                    onSamplingIntervalChanged = ::changeSamplingInterval,
+                    oledConfig = oledConfig,
+                    oledBusy = oledBusy,
+                    oledStatus = oledStatus,
+                    onLoadOled = ::loadOledConfig,
+                    onUpdateOled = ::updateOledConfig,
+                    stationConfig = stationConfig,
+                    savedAltitudeMeters = savedAltitudeMeters,
+                    autoSyncAltitudeClock = autoSyncAltitudeClock,
+                    useGpsAltitude = useGpsAltitude,
+                    configBusy = configBusy,
+                    configStatus = configStatus,
+                    onSaveManualAltitude = ::saveAndSyncAltitude,
+                    onGrabGpsAltitude = ::grabGpsAltitudeAndSync,
+                    onSyncClockNow = ::syncStationClockNow,
+                    onToggleAutoSyncConfig = { enabled ->
+                        autoSyncAltitudeClock = enabled
+                        WeatherSettings.setAutoSyncAltitudeAndClock(this, enabled)
+                    },
+                    onToggleUseGpsAltitude = { enabled ->
+                        useGpsAltitude = enabled
+                        WeatherSettings.setUseGpsAltitude(this, enabled)
+                    }
+                )
             }
         }
     }
@@ -268,6 +318,9 @@ class MainActivity : ComponentActivity() {
         }
         pendingSsid = ssid.trim()
         pendingPassword = password
+        WeatherSettings.saveWifiPassword(this, pendingSsid, password)
+        initialWifiSsid = pendingSsid
+        passwordRevision++
         val permissions = wifiPermissions()
         if (permissions.any {
                 ContextCompat.checkSelfPermission(this, it) !=
@@ -329,6 +382,9 @@ class MainActivity : ComponentActivity() {
         }
         pendingSsid = ssid.trim()
         pendingPassword = password
+        WeatherSettings.saveWifiPassword(this, pendingSsid, password)
+        initialWifiSsid = pendingSsid
+        passwordRevision++
         val permissions = wifiPermissions()
         if (permissions.any {
                 ContextCompat.checkSelfPermission(this, it) !=
@@ -701,8 +757,14 @@ private fun WeatherScreen(
     showSwitchWifiPrompt: Boolean,
     onDismissSwitchPrompt: () -> Unit,
     onOpenSwitchPrompt: () -> Unit,
+    onOpenThemeSettings: () -> Unit,
     onScanHotspots: () -> Unit,
     onRemoveHotspot: (String) -> Unit,
+    initialSsid: String,
+    passwordRevision: Int,
+    getSavedPassword: (String) -> String?,
+    onForgetSavedPassword: (String) -> Unit,
+    onStatusMessage: (String) -> Unit,
     status: String,
     busy: Boolean,
     lastUpdated: Long?,
@@ -729,11 +791,42 @@ private fun WeatherScreen(
     onToggleAutoSyncConfig: (Boolean) -> Unit,
     onToggleUseGpsAltitude: (Boolean) -> Unit
 ) {
-    var ssid by androidx.compose.runtime.remember { mutableStateOf("MikeWeather") }
-    var password by androidx.compose.runtime.remember { mutableStateOf("") }
+    val tokens = LocalWeatherThemeTokens.current
+    val maskedSentinel = "********"
+    var ssid by androidx.compose.runtime.remember { mutableStateOf(initialSsid) }
+    val savedPasswordForCurrentSsid = androidx.compose.runtime.remember(ssid, passwordRevision) {
+        getSavedPassword(ssid)
+    }
+    var usingRememberedPassword by androidx.compose.runtime.remember(ssid, passwordRevision) {
+        mutableStateOf(savedPasswordForCurrentSsid != null)
+    }
+    var password by androidx.compose.runtime.remember(ssid, passwordRevision) {
+        mutableStateOf(if (savedPasswordForCurrentSsid != null) maskedSentinel else "")
+    }
     var passwordVisible by androidx.compose.runtime.remember { mutableStateOf(false) }
     var historyRange by androidx.compose.runtime.remember { mutableStateOf(historyRanges.first()) }
     var selectedReading by androidx.compose.runtime.remember { mutableStateOf<WeatherSample?>(null) }
+
+    fun resolvePasswordFor(targetSsid: String): String? {
+        if (targetSsid.equals(ssid.trim(), ignoreCase = true) && !usingRememberedPassword && password.length in 8..63) {
+            return password
+        }
+        return getSavedPassword(targetSsid)
+    }
+
+    fun attemptQuickSwitch(targetSsid: String) {
+        ssid = targetSsid
+        onDismissSwitchPrompt()
+        val effectivePw = resolvePasswordFor(targetSsid)
+        if (effectivePw != null) {
+            onConnect(targetSsid, effectivePw)
+        } else {
+            usingRememberedPassword = false
+            password = ""
+            onStatusMessage("Enter the Wi-Fi password for $targetSsid below, then tap Connect (it will be remembered next time).")
+        }
+    }
+
     val latest = samples.lastOrNull()
     val now = System.currentTimeMillis()
     val rangeStart = now - TimeUnit.DAYS.toMillis(historyRange.days.toLong())
@@ -741,13 +834,13 @@ private fun WeatherScreen(
         it.timestamp in rangeStart..now
     }
     val temperatureSeries = listOf(
-        ChartSeries("T1", Color(0xFFE8590C)) { it.t1 },
-        ChartSeries("T2", Color(0xFF1971C2)) { it.t2 },
-        ChartSeries("T3", Color(0xFF7048E8)) { it.t3 },
+        ChartSeries("T1", tokens.palette.temp) { it.t1 },
+        ChartSeries("T2", tokens.palette.humidity) { it.t2 },
+        ChartSeries("T3", tokens.palette.pressure) { it.t3 },
         ChartSeries("T(avg)", Color(0xFF2F9E44)) { it.tavg }
     )
     val humiditySeries = listOf(
-        ChartSeries("RH1", Color(0xFF1C7ED6)) { it.h1 },
+        ChartSeries("RH1", tokens.palette.humidity) { it.h1 },
         ChartSeries("RH2", Color(0xFFE64980)) { it.h2 },
         ChartSeries("RH(avg)", Color(0xFF0CA678)) { it.havg }
     )
@@ -763,6 +856,11 @@ private fun WeatherScreen(
     }
 
     if (showSwitchWifiPrompt) {
+        val bestSpot = knownHotspots.firstOrNull { availableHotspotRssi.containsKey(it.ssid) }
+            ?: knownHotspots.firstOrNull()
+        val bestTargetSsid = bestSpot?.ssid ?: ssid
+        val hasBestSavedPw = resolvePasswordFor(bestTargetSsid) != null
+
         AlertDialog(
             onDismissRequest = onDismissSwitchPrompt,
             title = { Text("Switch Wi-Fi to Weather Station?") },
@@ -772,11 +870,19 @@ private fun WeatherScreen(
                         dataHostFlagMessage
                             ?: "The current Wi-Fi does not host ${EspSyncClient.DATA_URL}."
                     )
+                    if (!hasBestSavedPw) {
+                        Text(
+                            "No password is saved for $bestTargetSsid yet. Enter it once in Wi-Fi connection and it will be remembered for one-tap switching.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.mutedColor
+                        )
+                    }
                     if (knownHotspots.isNotEmpty()) {
                         Text("Previously used hotspots:", fontWeight = FontWeight.SemiBold)
                         knownHotspots.forEach { spot ->
                             val rssi = availableHotspotRssi[spot.ssid]
-                            val availability = if (rssi != null) "Available ($rssi dBm)" else "Not in range"
+                            val savedTag = if (getSavedPassword(spot.ssid) != null) " · password saved" else ""
+                            val availability = if (rssi != null) "Available ($rssi dBm)$savedTag" else "Not in range$savedTag"
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -784,17 +890,10 @@ private fun WeatherScreen(
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(spot.ssid, fontWeight = FontWeight.Medium)
-                                    Text(availability, style = MaterialTheme.typography.bodySmall)
+                                    Text(availability, style = MaterialTheme.typography.bodySmall, color = tokens.mutedColor)
                                 }
-                                TextButton(onClick = {
-                                    ssid = spot.ssid
-                                    onDismissSwitchPrompt()
-                                    if (password.length in 8..63) {
-                                        onConnect(spot.ssid, password)
-                                        password = ""
-                                    }
-                                }) {
-                                    Text("Select")
+                                TextButton(onClick = { attemptQuickSwitch(spot.ssid) }) {
+                                    Text(if (getSavedPassword(spot.ssid) != null) "Connect" else "Select")
                                 }
                             }
                         }
@@ -802,17 +901,8 @@ private fun WeatherScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val best = knownHotspots.firstOrNull { availableHotspotRssi.containsKey(it.ssid) }
-                        ?: knownHotspots.firstOrNull()
-                    if (best != null) ssid = best.ssid
-                    onDismissSwitchPrompt()
-                    if (password.length in 8..63) {
-                        onConnect(ssid, password)
-                        password = ""
-                    }
-                }) {
-                    Text("Switch Wi-Fi")
+                Button(onClick = { attemptQuickSwitch(bestTargetSsid) }) {
+                    Text(if (hasBestSavedPw) "Switch Wi-Fi" else "Enter Password")
                 }
             },
             dismissButton = {
@@ -826,15 +916,55 @@ private fun WeatherScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("DataLogger", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text(status, style = MaterialTheme.typography.bodyMedium)
+        // Header with MikeWeather brand + cog button for Theme & Colour Picker
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "MikeWeather",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = if (tokens.useMonospaceHeaders) FontFamily.Monospace else FontFamily.Default,
+                    color = tokens.inkColor
+                )
+                Text(
+                    status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedColor
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(tokens.cardColor)
+                        .border(tokens.cardBorderWidth, tokens.cardBorderColor, CircleShape)
+                        .clickable(onClick = onOpenThemeSettings),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CogIcon(tint = tokens.inkColor, modifier = Modifier.size(20.dp))
+                }
+                Button(onClick = onRefresh, enabled = !busy) {
+                    Text(if (busy) "Syncing…" else "Sync")
+                }
+            }
+        }
 
         if (currentWifiHostsData == false && dataHostFlagMessage != null) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+            ThemedCard(containerColor = MaterialTheme.colorScheme.errorContainer) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "Not connected to a weather station Wi-Fi",
@@ -854,7 +984,169 @@ private fun WeatherScreen(
             }
         }
 
-        Card {
+        // Focal Telemetry Cards matching Web Preview (Avg Temp Hero + 2x2 Sensor Grid)
+        ThemedCard {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Average Temperature",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = tokens.mutedColor
+                    )
+                    Text(
+                        lastUpdated?.let { "Updated ${formatAge(it)}" } ?: "No readings yet",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.mutedColor
+                    )
+                }
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        latest?.tavg.display(1),
+                        fontSize = 46.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.palette.temp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "°C",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = tokens.mutedColor,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
+                val activeSensorCount = listOf(latest?.t1, latest?.t2, latest?.t3).count { it != null }
+                Text(
+                    if (activeSensorCount > 0) "Averaged across $activeSensorCount of 3 sensors"
+                    else "Connect to ESP-12e Wi-Fi to load readings",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedColor
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ThemedCard(modifier = Modifier.weight(1f)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Sensor 1 · DHT11", style = MaterialTheme.typography.labelSmall, color = tokens.mutedColor)
+                    Text(
+                        "${latest?.t1.display(1)} °C",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.palette.temp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        "RH ${latest?.h1.display(0)} %",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.palette.humidity,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    val h1Frac = ((latest?.h1 ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(tokens.cardBorderColor)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(h1Frac)
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(tokens.palette.humidity)
+                        )
+                    }
+                }
+            }
+            ThemedCard(modifier = Modifier.weight(1f)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Sensor 2 · DHT11", style = MaterialTheme.typography.labelSmall, color = tokens.mutedColor)
+                    Text(
+                        "${latest?.t2.display(1)} °C",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.palette.temp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        "RH ${latest?.h2.display(0)} %",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.palette.humidity,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    val h2Frac = ((latest?.h2 ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(tokens.cardBorderColor)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(h2Frac)
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(tokens.palette.humidity)
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ThemedCard(modifier = Modifier.weight(1f)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Sensor 3 · BMP180", style = MaterialTheme.typography.labelSmall, color = tokens.mutedColor)
+                    Text(
+                        "${latest?.t3.display(1)} °C",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.palette.temp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        "Altitude %.0f m".format(stationConfig.altitude),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.mutedColor
+                    )
+                }
+            }
+            ThemedCard(modifier = Modifier.weight(1f)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Sea-Level Pressure", style = MaterialTheme.typography.labelSmall, color = tokens.mutedColor)
+                    Text(
+                        "${latest?.pressure.display(1)} hPa",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.palette.pressure,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        pressureTrend(samples, now, samplingIntervalMinutes),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.mutedColor
+                    )
+                }
+            }
+        }
+
+        ThemedCard {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -869,11 +1161,13 @@ private fun WeatherScreen(
                 if (knownHotspots.isEmpty()) {
                     Text(
                         "Connect and sync with an ESP-12e hotspot to save it here.",
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.mutedColor
                     )
                 } else {
                     knownHotspots.forEach { spot ->
                         val rssi = availableHotspotRssi[spot.ssid]
+                        val hasPw = getSavedPassword(spot.ssid) != null
                         val availableText = if (rssi != null) "Available now ($rssi dBm)" else "Not currently in range"
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -883,12 +1177,13 @@ private fun WeatherScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(spot.ssid, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "$availableText · ${spot.totalReadingsSynced} readings · ${formatAge(spot.lastSyncedAtMs)}",
-                                    style = MaterialTheme.typography.bodySmall
+                                    "$availableText${if (hasPw) " · saved pw" else ""} · ${spot.totalReadingsSynced} readings · ${formatAge(spot.lastSyncedAtMs)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.mutedColor
                                 )
                             }
-                            TextButton(onClick = { ssid = spot.ssid }) {
-                                Text("Use")
+                            TextButton(onClick = { attemptQuickSwitch(spot.ssid) }) {
+                                Text(if (hasPw) "Connect" else "Use")
                             }
                             TextButton(onClick = { onRemoveHotspot(spot.ssid) }) {
                                 Text("Remove")
@@ -899,9 +1194,20 @@ private fun WeatherScreen(
             }
         }
 
-        Card {
+        ThemedCard {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Wi-Fi connection", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Wi-Fi connection", style = MaterialTheme.typography.titleMedium)
+                    if (savedPasswordForCurrentSsid != null) {
+                        TextButton(onClick = { onForgetSavedPassword(ssid) }) {
+                            Text("Forget password")
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = ssid,
                     onValueChange = { ssid = it },
@@ -909,15 +1215,40 @@ private fun WeatherScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                val displayedPassword = if (usingRememberedPassword && passwordVisible) {
+                    savedPasswordForCurrentSsid ?: ""
+                } else {
+                    password
+                }
                 OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("Wi-Fi password") },
+                    value = displayedPassword,
+                    onValueChange = { incoming ->
+                        if (usingRememberedPassword) {
+                            usingRememberedPassword = false
+                            password = if (passwordVisible) {
+                                incoming
+                            } else {
+                                when {
+                                    incoming.startsWith(maskedSentinel) -> incoming.removePrefix(maskedSentinel)
+                                    incoming.length < maskedSentinel.length -> ""
+                                    else -> incoming
+                                }
+                            }
+                        } else {
+                            password = incoming
+                        }
+                    },
+                    label = {
+                        Text(
+                            if (usingRememberedPassword) "Wi-Fi password (remembered)"
+                            else "Wi-Fi password"
+                        )
+                    },
                     singleLine = true,
-                    visualTransformation = if (passwordVisible) {
+                    visualTransformation = if (passwordVisible || usingRememberedPassword) {
                         VisualTransformation.None
                     } else {
-                        PasswordVisualTransformation()
+                        PasswordVisualTransformation('*')
                     },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     trailingIcon = {
@@ -929,33 +1260,43 @@ private fun WeatherScreen(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
-                        onConnect(ssid, password)
-                        password = ""
+                        val effectivePw = if (usingRememberedPassword) {
+                            savedPasswordForCurrentSsid ?: ""
+                        } else {
+                            password
+                        }
+                        onConnect(ssid, effectivePw)
                     }) {
                         Text("Connect")
                     }
                     OutlinedButton(onClick = {
-                        onSuggest(ssid, password)
-                        password = ""
+                        val effectivePw = if (usingRememberedPassword) {
+                            savedPasswordForCurrentSsid ?: ""
+                        } else {
+                            password
+                        }
+                        onSuggest(ssid, effectivePw)
                     }) {
                         Text("Enable auto-connect")
                     }
                 }
                 Text(
-                    "Android asks permission before connecting. Auto-connect is managed by Android; " +
-                        "background readings are attempted every ${formatInterval(samplingIntervalMinutes)} " +
-                        "when the ESP Wi-Fi is reachable.",
-                    style = MaterialTheme.typography.bodySmall
+                    "Passwords are remembered per Wi-Fi name and shown as ********. " +
+                        "Android asks permission once before connecting; background readings run every " +
+                        "${formatInterval(samplingIntervalMinutes)} when reachable.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedColor
                 )
             }
         }
 
-        Card {
+        ThemedCard {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Background interval", style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Android's minimum periodic interval is 15 minutes; actual runs may be delayed by battery settings.",
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.mutedColor
                 )
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -972,28 +1313,6 @@ private fun WeatherScreen(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onRefresh, enabled = !busy) {
-                Text(if (busy) "Refreshing…" else "Refresh now")
-            }
-            Text(
-                text = lastUpdated?.let { "Updated ${formatAge(it)}" } ?: "No readings yet",
-                modifier = Modifier.padding(top = 12.dp),
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-            Column(Modifier.padding(16.dp)) {
-                Text("Current readings", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(8.dp))
-                Text("T1  ${latest?.t1.display(1)} °C     T2  ${latest?.t2.display(1)} °C")
-                Text("T3  ${latest?.t3.display(1)} °C     T(avg)  ${latest?.tavg.display(1)} °C")
-                Text("RH1  ${latest?.h1.display(0)} %       RH2  ${latest?.h2.display(0)} %")
-                Text("Pressure  ${latest?.pressure.display(1)} hPa")
-                Text("Pressure trend  ${pressureTrend(samples, now, samplingIntervalMinutes)}")
-            }
-        }
         SensorHealthCard(latest, now, samplingIntervalMinutes)
         StationConfigCard(
             config = stationConfig,
@@ -1084,7 +1403,7 @@ private fun SensorHealthCard(
         Triple("DHT11 · Sensor 2", sample?.let { it.t2 != null && it.h2 != null } == true, stale),
         Triple("BMP180", sample?.let { it.t3 != null && it.pressure != null } == true, stale)
     )
-    Card {
+    ThemedCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Sensor health", style = MaterialTheme.typography.titleMedium)
             sensors.forEach { (name, hasReading, isStale) ->
@@ -1128,7 +1447,7 @@ private fun StationConfigCard(
     }
     val parsedAltitude = altitudeText.trim().replace(',', '.').toDoubleOrNull()
 
-    Card {
+    ThemedCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1211,7 +1530,7 @@ private fun OledControlCard(
         "off" to "Sleep (Off)"
     )
 
-    Card {
+    ThemedCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1343,7 +1662,7 @@ private fun summarize(
 
 @Composable
 private fun RangeSummaryCard(samples: List<WeatherSample>, series: List<ChartSeries>) {
-    Card {
+    ThemedCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Range summary", style = MaterialTheme.typography.titleMedium)
             if (samples.isEmpty()) {
@@ -1415,7 +1734,7 @@ private fun ChartCard(
     onSampleSelected: (WeatherSample) -> Unit,
     humidity: Boolean = false
 ) {
-    Card {
+    ThemedCard {
         Column(Modifier.padding(16.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))

@@ -33,6 +33,11 @@ object WeatherSettings {
     private const val AUTO_SYNC_CONFIG_KEY = "auto_sync_altitude_clock"
     private const val USE_GPS_ALTITUDE_KEY = "use_gps_altitude"
     private const val DEFAULT_ALTITUDE_METERS = 33.0
+    private const val SAVED_WIFI_PASSWORDS_KEY = "saved_wifi_passwords"
+    private const val LAST_WIFI_SSID_KEY = "last_wifi_ssid"
+    private const val THEME_STYLE_KEY = "theme_style"
+    private const val ACCENT_PALETTE_KEY = "accent_palette"
+    private const val COLOR_MODE_KEY = "color_mode"
 
     fun samplingIntervalMinutes(context: Context): Int {
         val saved = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
@@ -171,6 +176,89 @@ object WeatherSettings {
             .edit()
             .putBoolean(USE_GPS_ALTITUDE_KEY, enabled)
             .commit()
+    }
+
+    fun lastWifiSsid(context: Context): String =
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .getString(LAST_WIFI_SSID_KEY, null)
+            ?.takeIf { it.isNotBlank() } ?: "MikeWeather"
+
+    fun saveLastWifiSsid(context: Context, ssid: String) {
+        val clean = ssid.trim()
+        if (clean.isEmpty()) return
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit()
+            .putString(LAST_WIFI_SSID_KEY, clean)
+            .commit()
+    }
+
+    fun savedWifiPassword(context: Context, ssid: String): String? {
+        val clean = ssid.trim()
+        if (clean.isEmpty()) return null
+        val raw = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .getString(SAVED_WIFI_PASSWORDS_KEY, null) ?: return null
+        return try {
+            val obj = JSONObject(raw)
+            if (obj.has(clean)) obj.optString(clean).takeIf { it.isNotEmpty() } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveWifiPassword(context: Context, ssid: String, password: String) {
+        val clean = ssid.trim()
+        if (clean.isEmpty() || password.length !in 8..63) return
+        val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        val obj = try {
+            JSONObject(prefs.getString(SAVED_WIFI_PASSWORDS_KEY, null) ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        obj.put(clean, password)
+        prefs.edit()
+            .putString(SAVED_WIFI_PASSWORDS_KEY, obj.toString())
+            .putString(LAST_WIFI_SSID_KEY, clean)
+            .commit()
+    }
+
+    fun removeWifiPassword(context: Context, ssid: String) {
+        val clean = ssid.trim()
+        if (clean.isEmpty()) return
+        val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        val obj = try {
+            JSONObject(prefs.getString(SAVED_WIFI_PASSWORDS_KEY, null) ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        obj.remove(clean)
+        prefs.edit().putString(SAVED_WIFI_PASSWORDS_KEY, obj.toString()).commit()
+    }
+
+    fun themeStyleId(context: Context): String =
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .getString(THEME_STYLE_KEY, "google-2026") ?: "google-2026"
+
+    fun saveThemeStyleId(context: Context, id: String) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit().putString(THEME_STYLE_KEY, id).commit()
+    }
+
+    fun accentPaletteId(context: Context): String =
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .getString(ACCENT_PALETTE_KEY, "sky-cobalt") ?: "sky-cobalt"
+
+    fun saveAccentPaletteId(context: Context, id: String) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit().putString(ACCENT_PALETTE_KEY, id).commit()
+    }
+
+    fun colorModeId(context: Context): String =
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .getString(COLOR_MODE_KEY, "system") ?: "system"
+
+    fun saveColorModeId(context: Context, id: String) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit().putString(COLOR_MODE_KEY, id).commit()
     }
 
     private fun saveKnownHotspots(context: Context, hotspots: List<KnownHotspot>) {

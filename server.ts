@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -231,6 +232,30 @@ setInterval(() => {
 async function startServer(): Promise<void> {
   const app = express();
   app.use(express.json());
+
+  // Live preview of the actual ESP-12e PROGMEM page extracted directly from index_html.h
+  app.get('/esp-preview', (_req, res) => {
+    try {
+      const headerPath = path.join(__dirname, 'index_html.h');
+      const source = fs.readFileSync(headerPath, 'utf8');
+      const startMarker = 'R"rawliteral(';
+      const endMarker = ')rawliteral"';
+      const startIdx = source.indexOf(startMarker);
+      const endIdx = source.lastIndexOf(endMarker);
+      if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
+        res.status(500).send('Could not locate rawliteral HTML inside index_html.h');
+        return;
+      }
+      const html = source.slice(startIdx + startMarker.length, endIdx);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(html);
+    } catch (err) {
+      res
+        .status(500)
+        .send(`Failed to read index_html.h: ${err instanceof Error ? err.message : 'error'}`);
+    }
+  });
 
   // Mirror ESP-12e /data endpoint from MikeWeather.ino
   // Returns 404 when the simulated device is connected to a non-ESP Wi-Fi network
