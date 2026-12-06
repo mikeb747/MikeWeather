@@ -61,8 +61,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
@@ -115,7 +118,6 @@ class MainActivity : ComponentActivity() {
     private var themeStyleId by mutableStateOf("google-2026")
     private var accentPaletteId by mutableStateOf("sky-cobalt")
     private var colorModeId by mutableStateOf("system")
-    private var showThemeSettings by mutableStateOf(false)
     private var initialWifiSsid by mutableStateOf("MikeWeather")
     private var passwordRevision by mutableStateOf(0)
     private lateinit var connectivityManager: ConnectivityManager
@@ -190,26 +192,6 @@ class MainActivity : ComponentActivity() {
                 accentId = accentPaletteId,
                 colorModeId = colorModeId
             ) {
-                if (showThemeSettings) {
-                    ThemeSettingsDialog(
-                        selectedStyleId = themeStyleId,
-                        selectedAccentId = accentPaletteId,
-                        selectedColorModeId = colorModeId,
-                        onSelectStyle = {
-                            themeStyleId = it
-                            WeatherSettings.saveThemeStyleId(this, it)
-                        },
-                        onSelectAccent = {
-                            accentPaletteId = it
-                            WeatherSettings.saveAccentPaletteId(this, it)
-                        },
-                        onSelectColorMode = {
-                            colorModeId = it
-                            WeatherSettings.saveColorModeId(this, it)
-                        },
-                        onDismiss = { showThemeSettings = false }
-                    )
-                }
                 WeatherScreen(
                     samples = samples,
                     knownHotspots = knownHotspots,
@@ -225,7 +207,21 @@ class MainActivity : ComponentActivity() {
                         scanNearbyHotspots()
                         showSwitchWifiPrompt = true
                     },
-                    onOpenThemeSettings = { showThemeSettings = true },
+                    themeStyleId = themeStyleId,
+                    accentPaletteId = accentPaletteId,
+                    colorModeId = colorModeId,
+                    onSelectThemeStyle = {
+                        themeStyleId = it
+                        WeatherSettings.saveThemeStyleId(this, it)
+                    },
+                    onSelectAccentPalette = {
+                        accentPaletteId = it
+                        WeatherSettings.saveAccentPaletteId(this, it)
+                    },
+                    onSelectColorMode = {
+                        colorModeId = it
+                        WeatherSettings.saveColorModeId(this, it)
+                    },
                     onScanHotspots = ::scanNearbyHotspots,
                     onRemoveHotspot = ::removeKnownHotspot,
                     initialSsid = initialWifiSsid,
@@ -765,6 +761,12 @@ private val historyRanges = listOf(
     HistoryRange(60, "60 days")
 )
 
+private enum class AppTab(val label: String) {
+    DATA("Data"),
+    WIFI("Wi-Fi"),
+    SETTINGS("Settings")
+}
+
 @Composable
 private fun WeatherScreen(
     samples: List<WeatherSample>,
@@ -775,7 +777,12 @@ private fun WeatherScreen(
     showSwitchWifiPrompt: Boolean,
     onDismissSwitchPrompt: () -> Unit,
     onOpenSwitchPrompt: () -> Unit,
-    onOpenThemeSettings: () -> Unit,
+    themeStyleId: String,
+    accentPaletteId: String,
+    colorModeId: String,
+    onSelectThemeStyle: (String) -> Unit,
+    onSelectAccentPalette: (String) -> Unit,
+    onSelectColorMode: (String) -> Unit,
     onScanHotspots: () -> Unit,
     onRemoveHotspot: (String) -> Unit,
     initialSsid: String,
@@ -811,6 +818,7 @@ private fun WeatherScreen(
 ) {
     val tokens = LocalWeatherThemeTokens.current
     val maskedSentinel = "********"
+    var activeTab by androidx.compose.runtime.remember { mutableStateOf(AppTab.DATA) }
     var ssid by androidx.compose.runtime.remember { mutableStateOf(initialSsid) }
     val savedPasswordForCurrentSsid = androidx.compose.runtime.remember(ssid, passwordRevision) {
         getSavedPassword(ssid)
@@ -841,6 +849,7 @@ private fun WeatherScreen(
         } else {
             usingRememberedPassword = false
             password = ""
+            activeTab = AppTab.WIFI
             onStatusMessage("Enter the Wi-Fi password for $targetSsid below, then tap Connect (it will be remembered next time).")
         }
     }
@@ -922,7 +931,7 @@ private fun WeatherScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = { attemptQuickSwitch(bestTargetSsid) }) {
+                ThemedButton(onClick = { attemptQuickSwitch(bestTargetSsid) }) {
                     Text(if (hasBestSavedPw) "Switch Wi-Fi" else "Enter Password")
                 }
             },
@@ -938,14 +947,12 @@ private fun WeatherScreen(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header with MikeWeather brand + cog button for Theme & Colour Picker
+        // Pinned Header with MikeWeather brand + Sync button
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -963,530 +970,644 @@ private fun WeatherScreen(
                     color = tokens.mutedColor
                 )
             }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(tokens.cardColor)
-                        .border(tokens.cardBorderWidth, tokens.cardBorderColor, CircleShape)
-                        .clickable(onClick = onOpenThemeSettings),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CogIcon(tint = tokens.inkColor, modifier = Modifier.size(20.dp))
-                }
-                Button(onClick = onRefresh, enabled = !busy) {
-                    Text(if (busy) "Syncing…" else "Sync")
-                }
+            ThemedButton(onClick = onRefresh, enabled = !busy) {
+                Text(if (busy) "Syncing…" else "Sync")
             }
         }
 
-        if (currentWifiHostsData == false && dataHostFlagMessage != null) {
-            ThemedCard(containerColor = MaterialTheme.colorScheme.errorContainer) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Not connected to a weather station Wi-Fi",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                    Text(
-                        dataHostFlagMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                    Button(onClick = onOpenSwitchPrompt) {
-                        Text("Switch Wi-Fi")
-                    }
-                }
-            }
-        }
-
-        // Top Station Summary Card: Averaged Temp, Averaged (Uncorrected) Pressure, Averaged Humidity, Elevation (+ future CO2)
-        ThemedCard {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "Station Averages",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = tokens.mutedColor
-                    )
-                    Text(
-                        lastUpdated?.let { "Updated ${formatAge(it)}" } ?: "No readings yet",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.mutedColor
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    Row(verticalAlignment = Alignment.Bottom) {
+        // Scrollable Tab Content
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (currentWifiHostsData == false && dataHostFlagMessage != null) {
+                ThemedCard(containerColor = MaterialTheme.colorScheme.errorContainer) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            latest?.tavg.display(1),
-                            fontSize = 44.sp,
+                            "Not connected to a weather station Wi-Fi",
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = tokens.palette.temp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            "°C",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = tokens.mutedColor,
-                            modifier = Modifier.padding(bottom = 7.dp)
-                        )
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            "Elevation",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tokens.mutedColor
+                            color = MaterialTheme.colorScheme.onErrorContainer
                         )
                         Text(
-                            "%.0f m".format(stationConfig.altitude),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace,
-                            color = tokens.inkColor
+                            dataHostFlagMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
                         )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "Avg Humidity",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tokens.mutedColor
-                        )
-                        Text(
-                            "${latest?.havg.display(1)} %",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = tokens.palette.humidity,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "Avg Pressure",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tokens.mutedColor
-                        )
-                        Text(
-                            "${latestDetailed?.stationPressure.display(1)} hPa",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = tokens.palette.pressure,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                    if (latest?.co2 != null) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "CO₂",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tokens.mutedColor
-                            )
-                            Text(
-                                "${latest.co2.display(0)} ppm",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF2B8A3E),
-                                fontFamily = FontFamily.Monospace
-                            )
+                        ThemedButton(onClick = onOpenSwitchPrompt) {
+                            Text("Switch Wi-Fi")
                         }
                     }
                 }
-                val activeSensorCount = listOf(latestDetailed?.t1, latestDetailed?.t2, latestDetailed?.t3).count { it != null }
-                Text(
-                    if (activeSensorCount > 0) "Averaged across $activeSensorCount of 3 sensors · Station (uncorrected) pressure"
-                    else "Connect to ESP-12e Wi-Fi to load readings",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tokens.mutedColor
-                )
             }
-        }
 
-        // Individual Sensor Cards (Sensor 1, Sensor 2, Sensor 3 + Sea-Level Pressure w/ Altitude)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            ThemedCard(modifier = Modifier.weight(1f)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Sensor 1 · DHT11", style = MaterialTheme.typography.labelSmall, color = tokens.mutedColor)
-                    Text(
-                        "${latestDetailed?.t1.display(1)} °C",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.palette.temp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    Text(
-                        "RH ${latestDetailed?.h1.display(0)} %",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = tokens.palette.humidity,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    val h1Frac = ((latestDetailed?.h1 ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(tokens.cardBorderColor)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(h1Frac)
-                                .height(5.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(tokens.palette.humidity)
-                        )
-                    }
-                }
-            }
-            ThemedCard(modifier = Modifier.weight(1f)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Sensor 2 · DHT11", style = MaterialTheme.typography.labelSmall, color = tokens.mutedColor)
-                    Text(
-                        "${latestDetailed?.t2.display(1)} °C",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.palette.temp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    Text(
-                        "RH ${latestDetailed?.h2.display(0)} %",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = tokens.palette.humidity,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    val h2Frac = ((latestDetailed?.h2 ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(tokens.cardBorderColor)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(h2Frac)
-                                .height(5.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(tokens.palette.humidity)
-                        )
-                    }
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            ThemedCard(modifier = Modifier.weight(1f)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Sensor 3 · BMP180", style = MaterialTheme.typography.labelSmall, color = tokens.mutedColor)
-                    Text(
-                        "${latestDetailed?.t3.display(1)} °C",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.palette.temp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    Text(
-                        "${latestDetailed?.stationPressure.display(1)} hPa",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = tokens.palette.pressure,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    Text(
-                        "Uncorrected pressure",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.mutedColor
-                    )
-                }
-            }
-            ThemedCard(modifier = Modifier.weight(1f)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Sea-Level Pressure", style = MaterialTheme.typography.labelSmall, color = tokens.mutedColor)
-                    Text(
-                        "${latest?.pressure.display(1)} hPa",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.palette.pressure,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    Text(
-                        "Altitude %.0f m".format(stationConfig.altitude),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = tokens.inkColor
-                    )
-                    Text(
-                        pressureTrend(samples, now, samplingIntervalMinutes),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.mutedColor
-                    )
-                }
-            }
-        }
-
-        ThemedCard {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Previously used hotspots", style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = onScanHotspots) {
-                        Text("Scan")
-                    }
-                }
-                if (knownHotspots.isEmpty()) {
-                    Text(
-                        "Connect and sync with an ESP-12e hotspot to save it here.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.mutedColor
-                    )
-                } else {
-                    knownHotspots.forEach { spot ->
-                        val rssi = availableHotspotRssi[spot.ssid]
-                        val hasPw = getSavedPassword(spot.ssid) != null
-                        val availableText = if (rssi != null) "Available now ($rssi dBm)" else "Not currently in range"
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(spot.ssid, fontWeight = FontWeight.SemiBold)
+            when (activeTab) {
+                AppTab.DATA -> {
+                    // 1 Large Box: Station Averages (Temp, Uncorrected Pressure, Humidity, Elevation + optional CO2)
+                    ThemedCard {
+                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    "$availableText${if (hasPw) " · saved pw" else ""} · ${spot.totalReadingsSynced} readings · ${formatAge(spot.lastSyncedAtMs)}",
+                                    "Station Averages",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = tokens.mutedColor
+                                )
+                                Text(
+                                    lastUpdated?.let { "Updated ${formatAge(it)}" } ?: "No readings yet",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = tokens.mutedColor
                                 )
                             }
-                            TextButton(onClick = { attemptQuickSwitch(spot.ssid) }) {
-                                Text(if (hasPw) "Connect" else "Use")
-                            }
-                            TextButton(onClick = { onRemoveHotspot(spot.ssid) }) {
-                                Text("Remove")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        ThemedCard {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Wi-Fi connection", style = MaterialTheme.typography.titleMedium)
-                    if (savedPasswordForCurrentSsid != null) {
-                        TextButton(onClick = { onForgetSavedPassword(ssid) }) {
-                            Text("Forget password")
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = ssid,
-                    onValueChange = { ssid = it },
-                    label = { Text("Wi-Fi name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                val displayedPassword = if (usingRememberedPassword && passwordVisible) {
-                    savedPasswordForCurrentSsid ?: ""
-                } else {
-                    password
-                }
-                OutlinedTextField(
-                    value = displayedPassword,
-                    onValueChange = { incoming ->
-                        if (usingRememberedPassword) {
-                            usingRememberedPassword = false
-                            password = if (passwordVisible) {
-                                incoming
-                            } else {
-                                when {
-                                    incoming.startsWith(maskedSentinel) -> incoming.removePrefix(maskedSentinel)
-                                    incoming.length < maskedSentinel.length -> ""
-                                    else -> incoming
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Bottom
+                            ) {
+                                Row(verticalAlignment = Alignment.Bottom) {
+                                    Text(
+                                        latest?.tavg.display(1),
+                                        fontSize = 44.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.palette.temp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        "°C",
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = tokens.mutedColor,
+                                        modifier = Modifier.padding(bottom = 7.dp)
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        "Elevation",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.mutedColor
+                                    )
+                                    Text(
+                                        "%.0f m".format(stationConfig.altitude),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = tokens.inkColor
+                                    )
                                 }
                             }
-                        } else {
-                            password = incoming
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Avg Humidity",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.mutedColor
+                                    )
+                                    Text(
+                                        "${latest?.havg.display(1)} %",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.palette.humidity,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Avg Pressure",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.mutedColor
+                                    )
+                                    Text(
+                                        "${latestDetailed?.stationPressure.display(1)} hPa",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.palette.pressure,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                                if (latest?.co2 != null) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "CO₂",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.mutedColor
+                                        )
+                                        Text(
+                                            "${latest.co2.display(0)} ppm",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF2B8A3E),
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                }
+                            }
+                            val activeSensorCount = listOf(latestDetailed?.t1, latestDetailed?.t2, latestDetailed?.t3).count { it != null }
+                            Text(
+                                if (activeSensorCount > 0) "Averaged across $activeSensorCount of 3 sensors · Station (uncorrected) pressure"
+                                else "Connect to ESP-12e Wi-Fi to load readings",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.mutedColor
+                            )
                         }
-                    },
-                    label = {
-                        Text(
-                            if (usingRememberedPassword) "Wi-Fi password (remembered)"
-                            else "Wi-Fi password"
-                        )
-                    },
-                    singleLine = true,
-                    visualTransformation = if (passwordVisible || usingRememberedPassword) {
-                        VisualTransformation.None
-                    } else {
-                        PasswordVisualTransformation('*')
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    trailingIcon = {
-                        TextButton(onClick = { passwordVisible = !passwordVisible }) {
-                            Text(if (passwordVisible) "Hide" else "Show")
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        val effectivePw = if (usingRememberedPassword) {
-                            savedPasswordForCurrentSsid ?: ""
-                        } else {
-                            password
-                        }
-                        onConnect(ssid, effectivePw)
-                    }) {
-                        Text("Connect")
                     }
-                    OutlinedButton(onClick = {
-                        val effectivePw = if (usingRememberedPassword) {
-                            savedPasswordForCurrentSsid ?: ""
-                        } else {
-                            password
+
+                    // 4 Small Sensor Boxes (Sensor 1, Sensor 2, Sensor 3 + Sea-Level Pressure w/ Altitude)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ThemedCard(modifier = Modifier.weight(1f)) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Sensor 1 · DHT11", style = MaterialTheme.typography.labelSmall, color = tokens.mutedColor)
+                                Text(
+                                    "${latestDetailed?.t1.display(1)} °C",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tokens.palette.temp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text(
+                                    "RH ${latestDetailed?.h1.display(0)} %",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.palette.humidity,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                val h1Frac = ((latestDetailed?.h1 ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(tokens.cardBorderColor)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(h1Frac)
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(tokens.palette.humidity)
+                                    )
+                                }
+                            }
                         }
-                        onSuggest(ssid, effectivePw)
-                    }) {
-                        Text("Enable auto-connect")
+                        ThemedCard(modifier = Modifier.weight(1f)) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Sensor 2 · DHT11", style = MaterialTheme.typography.labelSmall, color = tokens.mutedColor)
+                                Text(
+                                    "${latestDetailed?.t2.display(1)} °C",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tokens.palette.temp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text(
+                                    "RH ${latestDetailed?.h2.display(0)} %",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.palette.humidity,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                val h2Frac = ((latestDetailed?.h2 ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(tokens.cardBorderColor)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(h2Frac)
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(tokens.palette.humidity)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ThemedCard(modifier = Modifier.weight(1f)) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Sensor 3 · BMP180", style = MaterialTheme.typography.labelSmall, color = tokens.mutedColor)
+                                Text(
+                                    "${latestDetailed?.t3.display(1)} °C",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tokens.palette.temp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text(
+                                    "${latestDetailed?.stationPressure.display(1)} hPa",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.palette.pressure,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text(
+                                    "Uncorrected pressure",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.mutedColor
+                                )
+                            }
+                        }
+                        ThemedCard(modifier = Modifier.weight(1f)) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Sea-Level Pressure", style = MaterialTheme.typography.labelSmall, color = tokens.mutedColor)
+                                Text(
+                                    "${latest?.pressure.display(1)} hPa",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tokens.palette.pressure,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text(
+                                    "Altitude %.0f m".format(stationConfig.altitude),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = tokens.inkColor
+                                )
+                                Text(
+                                    pressureTrend(samples, now, samplingIntervalMinutes),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.mutedColor
+                                )
+                            }
+                        }
+                    }
+
+                    // Altitude & Clock Sync
+                    StationConfigCard(
+                        config = stationConfig,
+                        savedAltitudeMeters = savedAltitudeMeters,
+                        autoSyncEnabled = autoSyncAltitudeClock,
+                        useGpsEnabled = useGpsAltitude,
+                        busy = configBusy,
+                        statusMessage = configStatus,
+                        onSaveManualAltitude = onSaveManualAltitude,
+                        onGrabGpsAltitude = onGrabGpsAltitude,
+                        onSyncClockNow = onSyncClockNow,
+                        onToggleAutoSync = onToggleAutoSyncConfig,
+                        onToggleUseGps = onToggleUseGpsAltitude
+                    )
+
+                    // History Section
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        historyRanges.forEach { range ->
+                            FilterChip(
+                                selected = range == historyRange,
+                                onClick = { historyRange = range },
+                                label = { Text(range.label) }
+                            )
+                        }
+                    }
+
+                    Text("Tap a graph to inspect its nearest reading.", style = MaterialTheme.typography.bodySmall)
+                    ChartCard(
+                        "Temperature · ${historyRange.label}",
+                        visible,
+                        temperatureSeries,
+                        rangeStart,
+                        now,
+                        selectedReading?.timestamp,
+                        onSampleSelected = { selectedReading = it }
+                    )
+                    ChartCard(
+                        "Relative humidity · ${historyRange.label}",
+                        visible,
+                        humiditySeries,
+                        rangeStart,
+                        now,
+                        selectedReading?.timestamp,
+                        humidity = true,
+                        onSampleSelected = { selectedReading = it }
+                    )
+                    ChartCard(
+                        "Sea-level pressure · ${historyRange.label}",
+                        visible,
+                        listOf(ChartSeries("Sea-level", Color(0xFF7048E8)) { it.pressure }),
+                        rangeStart,
+                        now,
+                        selectedReading?.timestamp,
+                        onSampleSelected = { selectedReading = it }
+                    )
+                    selectedReading?.let { SelectedReadingCard(it) }
+                    RangeSummaryCard(visible, temperatureSeries + humiditySeries + ChartSeries("Pressure", Color(0xFF7048E8)) { it.pressure })
+                    SensorHealthCard(latest, now, samplingIntervalMinutes)
+                    Text(
+                        "${samples.size} readings stored on this device for up to 60 days; " +
+                            "readings older than 30 days are kept at 4-hour intervals.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.mutedColor
+                    )
+                }
+
+                AppTab.WIFI -> {
+                    ThemedCard {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Previously used hotspots", style = MaterialTheme.typography.titleMedium)
+                                TextButton(onClick = onScanHotspots) {
+                                    Text("Scan")
+                                }
+                            }
+                            if (knownHotspots.isEmpty()) {
+                                Text(
+                                    "Connect and sync with an ESP-12e hotspot to save it here.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.mutedColor
+                                )
+                            } else {
+                                knownHotspots.forEach { spot ->
+                                    val rssi = availableHotspotRssi[spot.ssid]
+                                    val hasPw = getSavedPassword(spot.ssid) != null
+                                    val availableText = if (rssi != null) "Available now ($rssi dBm)" else "Not currently in range"
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(spot.ssid, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                "$availableText${if (hasPw) " · saved pw" else ""} · ${spot.totalReadingsSynced} readings · ${formatAge(spot.lastSyncedAtMs)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = tokens.mutedColor
+                                            )
+                                        }
+                                        TextButton(onClick = { attemptQuickSwitch(spot.ssid) }) {
+                                            Text(if (hasPw) "Connect" else "Use")
+                                        }
+                                        TextButton(onClick = { onRemoveHotspot(spot.ssid) }) {
+                                            Text("Remove")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ThemedCard {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Wi-Fi connection", style = MaterialTheme.typography.titleMedium)
+                                if (savedPasswordForCurrentSsid != null) {
+                                    TextButton(onClick = { onForgetSavedPassword(ssid) }) {
+                                        Text("Forget password")
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = ssid,
+                                onValueChange = { ssid = it },
+                                label = { Text("Wi-Fi name") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            val displayedPassword = if (usingRememberedPassword && passwordVisible) {
+                                savedPasswordForCurrentSsid ?: ""
+                            } else {
+                                password
+                            }
+                            OutlinedTextField(
+                                value = displayedPassword,
+                                onValueChange = { incoming ->
+                                    if (usingRememberedPassword) {
+                                        usingRememberedPassword = false
+                                        password = if (passwordVisible) {
+                                            incoming
+                                        } else {
+                                            when {
+                                                incoming.startsWith(maskedSentinel) -> incoming.removePrefix(maskedSentinel)
+                                                incoming.length < maskedSentinel.length -> ""
+                                                else -> incoming
+                                            }
+                                        }
+                                    } else {
+                                        password = incoming
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        if (usingRememberedPassword) "Wi-Fi password (remembered)"
+                                        else "Wi-Fi password"
+                                    )
+                                },
+                                singleLine = true,
+                                visualTransformation = if (passwordVisible || usingRememberedPassword) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation('*')
+                                },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                trailingIcon = {
+                                    TextButton(onClick = { passwordVisible = !passwordVisible }) {
+                                        Text(if (passwordVisible) "Hide" else "Show")
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ThemedButton(onClick = {
+                                    val effectivePw = if (usingRememberedPassword) {
+                                        savedPasswordForCurrentSsid ?: ""
+                                    } else {
+                                        password
+                                    }
+                                    onConnect(ssid, effectivePw)
+                                }) {
+                                    Text("Connect")
+                                }
+                                ThemedOutlinedButton(onClick = {
+                                    val effectivePw = if (usingRememberedPassword) {
+                                        savedPasswordForCurrentSsid ?: ""
+                                    } else {
+                                        password
+                                    }
+                                    onSuggest(ssid, effectivePw)
+                                }) {
+                                    Text("Enable auto-connect")
+                                }
+                            }
+                            Text(
+                                "Passwords are remembered per Wi-Fi name and shown as ********. " +
+                                    "Android asks permission once before connecting; background readings run every " +
+                                    "${formatInterval(samplingIntervalMinutes)} when reachable.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.mutedColor
+                            )
+                        }
                     }
                 }
-                Text(
-                    "Passwords are remembered per Wi-Fi name and shown as ********. " +
-                        "Android asks permission once before connecting; background readings run every " +
-                        "${formatInterval(samplingIntervalMinutes)} when reachable.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tokens.mutedColor
-                )
-            }
-        }
 
-        ThemedCard {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Background interval", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Android's minimum periodic interval is 15 minutes; actual runs may be delayed by battery settings.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tokens.mutedColor
-                )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    WeatherSettings.samplingIntervalsMinutes.forEach { interval ->
-                        FilterChip(
-                            selected = interval == samplingIntervalMinutes,
-                            onClick = { onSamplingIntervalChanged(interval) },
-                            label = { Text(formatInterval(interval)) }
-                        )
+                AppTab.SETTINGS -> {
+                    OledControlCard(
+                        config = oledConfig,
+                        busy = oledBusy,
+                        statusMessage = oledStatus,
+                        onRefresh = onLoadOled,
+                        onUpdate = onUpdateOled
+                    )
+
+                    ThemedCard {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Background interval", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Android's minimum periodic interval is 15 minutes; actual runs may be delayed by battery settings.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.mutedColor
+                            )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                WeatherSettings.samplingIntervalsMinutes.forEach { interval ->
+                                    FilterChip(
+                                        selected = interval == samplingIntervalMinutes,
+                                        onClick = { onSamplingIntervalChanged(interval) },
+                                        label = { Text(formatInterval(interval)) }
+                                    )
+                                }
+                            }
+                        }
                     }
+
+                    ThemeSettingsCard(
+                        selectedStyleId = themeStyleId,
+                        selectedAccentId = accentPaletteId,
+                        selectedColorModeId = colorModeId,
+                        onSelectStyle = onSelectThemeStyle,
+                        onSelectAccent = onSelectAccentPalette,
+                        onSelectColorMode = onSelectColorMode
+                    )
                 }
             }
+
+            Spacer(Modifier.height(12.dp))
         }
 
-        SensorHealthCard(latest, now, samplingIntervalMinutes)
-        StationConfigCard(
-            config = stationConfig,
-            savedAltitudeMeters = savedAltitudeMeters,
-            autoSyncEnabled = autoSyncAltitudeClock,
-            useGpsEnabled = useGpsAltitude,
-            busy = configBusy,
-            statusMessage = configStatus,
-            onSaveManualAltitude = onSaveManualAltitude,
-            onGrabGpsAltitude = onGrabGpsAltitude,
-            onSyncClockNow = onSyncClockNow,
-            onToggleAutoSync = onToggleAutoSyncConfig,
-            onToggleUseGps = onToggleUseGpsAltitude
-        )
-        OledControlCard(
-            config = oledConfig,
-            busy = oledBusy,
-            statusMessage = oledStatus,
-            onRefresh = onLoadOled,
-            onUpdate = onUpdateOled
-        )
-
+        // Bottom Navigation Bar (Data · Wi-Fi · Settings)
         Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(tokens.cardColor)
+                .border(tokens.cardBorderWidth, tokens.cardBorderColor)
+                .navigationBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            historyRanges.forEach { range ->
-                FilterChip(
-                    selected = range == historyRange,
-                    onClick = { historyRange = range },
-                    label = { Text(range.label) }
-                )
+            AppTab.values().forEach { tab ->
+                val selected = activeTab == tab
+                val tint = if (selected) tokens.palette.primary else tokens.mutedColor
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (selected) tokens.palette.primary.copy(alpha = 0.14f)
+                            else Color.Transparent
+                        )
+                        .clickable { activeTab = tab }
+                        .padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    when (tab) {
+                        AppTab.DATA -> DataTabIcon(tint = tint, modifier = Modifier.size(20.dp))
+                        AppTab.WIFI -> WifiTabIcon(tint = tint, modifier = Modifier.size(20.dp))
+                        AppTab.SETTINGS -> CogIcon(tint = tint, modifier = Modifier.size(20.dp))
+                    }
+                    Text(
+                        tab.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = tint
+                    )
+                }
             }
         }
+    }
+}
 
-        Text("Tap a graph to inspect its nearest reading.", style = MaterialTheme.typography.bodySmall)
-        ChartCard(
-            "Temperature · ${historyRange.label}",
-            visible,
-            temperatureSeries,
-            rangeStart,
-            now,
-            selectedReading?.timestamp,
-            onSampleSelected = { selectedReading = it }
+@Composable
+private fun DataTabIcon(tint: Color, modifier: Modifier = Modifier.size(20.dp)) {
+    Canvas(modifier = modifier) {
+        val sw = size.minDimension * 0.10f
+        val barW = size.width * 0.16f
+        val baseY = size.height * 0.86f
+        val heights = listOf(0.36f, 0.68f, 0.50f)
+        val xs = listOf(0.20f, 0.50f, 0.80f)
+        xs.forEachIndexed { idx, fx ->
+            val x = size.width * fx
+            val topY = baseY - size.height * heights[idx]
+            drawLine(
+                color = tint,
+                start = Offset(x, baseY),
+                end = Offset(x, topY),
+                strokeWidth = barW,
+                cap = StrokeCap.Round
+            )
+        }
+        drawLine(
+            color = tint,
+            start = Offset(size.width * 0.10f, baseY + sw * 0.6f),
+            end = Offset(size.width * 0.90f, baseY + sw * 0.6f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round
         )
-        ChartCard(
-            "Relative humidity · ${historyRange.label}",
-            visible,
-            humiditySeries,
-            rangeStart,
-            now,
-            selectedReading?.timestamp,
-            humidity = true,
-            onSampleSelected = { selectedReading = it }
-        )
-        ChartCard(
-            "Pressure · ${historyRange.label}",
-            visible,
-            listOf(ChartSeries("Pressure", Color(0xFF7048E8)) { it.pressure }),
-            rangeStart,
-            now,
-            selectedReading?.timestamp,
-            onSampleSelected = { selectedReading = it }
-        )
-        selectedReading?.let { SelectedReadingCard(it) }
-        RangeSummaryCard(visible, temperatureSeries + humiditySeries + ChartSeries("Pressure", Color(0xFF7048E8)) { it.pressure })
-        Text(
-            "${samples.size} readings stored on this device for up to 60 days; " +
-                "readings older than 30 days are kept at 4-hour intervals.",
-            style = MaterialTheme.typography.bodySmall
+    }
+}
+
+@Composable
+private fun WifiTabIcon(tint: Color, modifier: Modifier = Modifier.size(20.dp)) {
+    Canvas(modifier = modifier) {
+        val sw = size.minDimension * 0.10f
+        val cx = size.width / 2f
+        val bottomY = size.height * 0.82f
+        listOf(0.84f, 0.56f, 0.28f).forEach { frac ->
+            val d = size.minDimension * frac
+            drawArc(
+                color = tint,
+                startAngle = 225f,
+                sweepAngle = 90f,
+                useCenter = false,
+                topLeft = Offset(cx - d / 2f, bottomY - d / 2f),
+                size = Size(d, d),
+                style = Stroke(width = sw, cap = StrokeCap.Round)
+            )
+        }
+        drawCircle(
+            color = tint,
+            radius = sw * 0.75f,
+            center = Offset(cx, bottomY)
         )
     }
 }
@@ -1581,7 +1702,7 @@ private fun StationConfigCard(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
+                ThemedButton(
                     onClick = {
                         parsedAltitude?.let(onSaveManualAltitude)
                     },
@@ -1589,10 +1710,10 @@ private fun StationConfigCard(
                 ) {
                     Text("Save & sync")
                 }
-                OutlinedButton(onClick = onGrabGpsAltitude, enabled = !busy) {
+                ThemedOutlinedButton(onClick = onGrabGpsAltitude, enabled = !busy) {
                     Text("Use phone GPS")
                 }
-                OutlinedButton(onClick = onSyncClockNow, enabled = !busy) {
+                ThemedOutlinedButton(onClick = onSyncClockNow, enabled = !busy) {
                     Text("Sync clock")
                 }
             }
@@ -1714,7 +1835,7 @@ private fun OledControlCard(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Button(
+                ThemedButton(
                     onClick = { onUpdate(config.copy(mode = "custom", line1 = line1, line2 = line2)) },
                     enabled = !busy
                 ) {

@@ -65,9 +65,9 @@ export interface AccentPaletteOption {
 export const THEME_STYLES: ThemeStyleOption[] = [
   {
     id: 'google-2026',
-    name: 'Google Gradient 2026',
-    subtitle: 'Luminous multi-stop prism aura & frosted glass',
-    inspiration: '2026 Google Gradient',
+    name: 'Gradient',
+    subtitle: 'Soft light-to-palette gradient & airy glass',
+    inspiration: 'Gradient',
   },
   {
     id: 'material-you',
@@ -348,6 +348,19 @@ export function getAccentPalette(id: AccentPaletteId): AccentPaletteOption {
   return ACCENT_PALETTES.find((p) => p.id === id) ?? ACCENT_PALETTES[0];
 }
 
+function tintHexOverWhite(hex: string, fraction: number): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return '#f5f8ff';
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const f = Math.max(0, Math.min(1, fraction));
+  const outR = Math.round(255 - (255 - r) * f);
+  const outG = Math.round(255 - (255 - g) * f);
+  const outB = Math.round(255 - (255 - b) * f);
+  return `rgb(${outR}, ${outG}, ${outB})`;
+}
+
 export function applyAppearanceToDocument(
   settings: AppearanceSettings,
   isDark: boolean
@@ -372,6 +385,11 @@ export function applyAppearanceToDocument(
   root.style.setProperty('--mw-pressure', palette.pressure);
   root.style.setProperty('--mw-humidity', palette.humidity);
   root.style.setProperty('--mw-sync', palette.sync);
+
+  // Light-mode Gradient theme: clean light-to-palette-tinted opaque gradient stops
+  root.style.setProperty('--mw-grad-light-start', '#ffffff');
+  root.style.setProperty('--mw-grad-light-mid', tintHexOverWhite(palette.primaryLight, 0.08));
+  root.style.setProperty('--mw-grad-light-end', tintHexOverWhite(palette.primaryLight, 0.16));
 
   // Material You dynamic colour-tinted surfaces
   root.style.setProperty('--mw-my-canvas', isDark ? palette.myCanvasDark : palette.myCanvasLight);

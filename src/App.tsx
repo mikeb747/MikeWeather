@@ -1,13 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Cpu, Smartphone } from 'lucide-react';
-import { AndroidApkPreview, EspIndexHtmlPreview } from './components/DevicePreviews';
+import {
+  AndroidApkPreview,
+  EspIndexHtmlPreview,
+  type AndroidPaletteId,
+  type AndroidThemeStyleId,
+} from './components/DevicePreviews';
 import {
   loadKnownHotspots,
   probeEspDataHost,
   saveKnownHotspots,
   upsertKnownHotspot,
 } from './lib/hotspots';
-import { applyAppearanceToDocument, loadAppearance } from './lib/themeConfig';
+import {
+  applyAppearanceToDocument,
+  type AccentPaletteId,
+  type AppearanceSettings,
+  type ColorMode,
+  type ThemeStyleId,
+} from './lib/themeConfig';
 import {
   computePressureTrend,
   loadStoredSamples,
@@ -29,8 +40,32 @@ import type {
 
 type PreviewView = 'android-apk' | 'esp-html';
 
+const ANDROID_STYLE_TO_WEB: Record<AndroidThemeStyleId, ThemeStyleId> = {
+  'google-2026': 'google-2026',
+  'material-you': 'material-you',
+  'minimal-outline': 'minimalist-line',
+  'flat-crisp': 'flat-crisp',
+  'textile-3d': 'tactile-3d',
+  'retro-vintage': 'retro-vintage',
+};
+
+const ANDROID_PALETTE_TO_WEB: Record<AndroidPaletteId, AccentPaletteId> = {
+  'sky-cobalt': 'cobalt',
+  'aurora-iris': 'amethyst',
+  'emerald-mint': 'emerald',
+  'coral-sunset': 'coral',
+  'candy-berry': 'google-spectrum',
+  'amber-ochre': 'amber',
+  'slate-mono': 'monochrome',
+};
+
 export function App() {
   const [previewView, setPreviewView] = useState<PreviewView>('android-apk');
+  const [studioAppearance, setStudioAppearance] = useState<AppearanceSettings>({
+    themeStyle: 'google-2026',
+    accent: 'cobalt',
+    colorMode: 'light',
+  });
   const [connectedSsid, setConnectedSsid] = useState<string>('MikeWeather');
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
@@ -72,11 +107,31 @@ export function App() {
   connectedSsidRef.current = connectedSsid;
   const syncingRef = useRef(false);
 
+  const handleAndroidThemeChange = useCallback(
+    (styleId: AndroidThemeStyleId, paletteId: AndroidPaletteId, colorMode: ColorMode) => {
+      setStudioAppearance({
+        themeStyle: ANDROID_STYLE_TO_WEB[styleId] ?? 'google-2026',
+        accent: ANDROID_PALETTE_TO_WEB[paletteId] ?? 'cobalt',
+        colorMode,
+      });
+    },
+    []
+  );
+
   useEffect(() => {
-    const appearance = loadAppearance();
-    const systemDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
-    applyAppearanceToDocument(appearance, systemDark);
-  }, []);
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const syncTheme = () => {
+      const effectiveDark =
+        studioAppearance.colorMode === 'dark' ||
+        (studioAppearance.colorMode === 'system' && Boolean(media?.matches));
+      applyAppearanceToDocument(studioAppearance, effectiveDark);
+    };
+    syncTheme();
+    if (!media) return undefined;
+    const listener = () => syncTheme();
+    media.addEventListener?.('change', listener);
+    return () => media.removeEventListener?.('change', listener);
+  }, [studioAppearance]);
 
   const refreshWifiStatus = useCallback(async () => {
     try {
@@ -155,13 +210,23 @@ export function App() {
   }, []);
 
   const handleUpdateOled = useCallback(async (patch: Partial<OledConfig>) => {
+    // Optimistically reflect rotation/mode changes right away so the hardware mirror feels instant
+    setOledConfig((prev) => ({
+      ...prev,
+      ...patch,
+      flip: patch.rotation !== undefined ? patch.rotation === 180 : (patch.flip ?? prev.flip),
+    }));
+
     const params = new URLSearchParams();
     if (patch.mode !== undefined) params.set('mode', patch.mode);
-    if (patch.autoCycle !== undefined) params.set('cycle', patch.autoCycle ? '1' : '0');
+    if (patch.autoCycle !== undefined) params.set('autoCycle', patch.autoCycle ? '1' : '0');
     if (patch.invert !== undefined) params.set('invert', patch.invert ? '1' : '0');
     if (patch.dim !== undefined) params.set('dim', patch.dim ? '1' : '0');
-    if (patch.rotation !== undefined) params.set('rot', String(patch.rotation));
-    if (patch.flip !== undefined) params.set('flip', patch.flip ? '1' : '0');
+    if (patch.rotation !== undefined) {
+      params.set('rotation', String(patch.rotation));
+    } else if (patch.flip !== undefined) {
+      params.set('flip', patch.flip ? '1' : '0');
+    }
     if (patch.line1 !== undefined) params.set('line1', patch.line1);
     if (patch.line2 !== undefined) params.set('line2', patch.line2);
 
@@ -354,8 +419,8 @@ export function App() {
               role="tab"
               aria-selected={previewView === 'android-apk'}
               onClick={() => setPreviewView('android-apk')}
-              className={`mw-segmented-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
-                previewView === 'android-apk' ? 'mw-segmented-btn-active' : 'mw-muted'
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                previewView === 'android-apk' ? 'mw-segmented-active' : 'mw-muted'
               }`}
             >
               <Smartphone className="h-3.5 w-3.5 shrink-0" />
@@ -366,8 +431,8 @@ export function App() {
               role="tab"
               aria-selected={previewView === 'esp-html'}
               onClick={() => setPreviewView('esp-html')}
-              className={`mw-segmented-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
-                previewView === 'esp-html' ? 'mw-segmented-btn-active' : 'mw-muted'
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                previewView === 'esp-html' ? 'mw-segmented-active' : 'mw-muted'
               }`}
             >
               <Cpu className="h-3.5 w-3.5 shrink-0" />
@@ -412,6 +477,7 @@ export function App() {
             onSimulateReboot={() => void handleSimulateReboot()}
             onSaveAltitude={(meters) => void pushStationConfig(meters)}
             onUpdateOled={(patch) => void handleUpdateOled(patch)}
+            onThemeChange={handleAndroidThemeChange}
           />
         )}
       </main>

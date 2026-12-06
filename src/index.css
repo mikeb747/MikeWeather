@@ -55,31 +55,33 @@
 }
 
 /* =====================================================================
-   1. GOOGLE GRADIENT 2026
-   Luminous multi-stop prism aura + crisp frosted glass + gradient CTAs
+   1. GRADIENT
+   Soft light-to-palette gradient + crisp frosted glass + gradient CTAs
    ===================================================================== */
 [data-theme-style="google-2026"] {
-  --mw-canvas-bg: #f5f7ff;
-  --mw-canvas-image:
-    radial-gradient(640px circle at 10% 0%, rgba(66, 133, 244, 0.14), transparent 62%),
-    radial-gradient(560px circle at 92% 6%, rgba(234, 67, 53, 0.11), transparent 58%),
-    radial-gradient(620px circle at 52% 100%, rgba(52, 168, 83, 0.1), transparent 64%);
-  --mw-header-bg: rgba(255, 255, 255, 0.78);
-  --mw-surface: rgba(255, 255, 255, 0.86);
+  --mw-canvas-bg: #ffffff;
+  --mw-canvas-image: linear-gradient(
+    155deg,
+    var(--mw-grad-light-start, #ffffff) 0%,
+    var(--mw-grad-light-mid, #edf4fe) 52%,
+    var(--mw-grad-light-end, #dbeafe) 100%
+  );
+  --mw-header-bg: rgba(255, 255, 255, 0.82);
+  --mw-surface: rgba(255, 255, 255, 0.9);
   --mw-surface-muted: rgba(241, 245, 255, 0.85);
   --mw-ink: #111827;
   --mw-ink-muted: #4b5563;
-  --mw-border: rgba(99, 102, 241, 0.18);
+  --mw-border: rgba(99, 102, 241, 0.16);
   --mw-radius: 20px;
   --mw-btn-radius: 999px;
   --mw-card-shadow:
     0 1px 2px rgba(15, 23, 42, 0.04),
-    0 10px 30px -12px rgba(66, 133, 244, 0.16);
+    0 10px 30px -12px rgba(66, 133, 244, 0.14);
   --mw-btn-primary-bg: var(--mw-gradient);
   --mw-btn-primary-text: #ffffff;
-  --mw-btn-primary-shadow: 0 6px 18px -6px rgba(66, 133, 244, 0.45);
-  --mw-btn-secondary-bg: rgba(255, 255, 255, 0.85);
-  --mw-btn-secondary-border: rgba(99, 102, 241, 0.22);
+  --mw-btn-primary-shadow: 0 6px 18px -6px rgba(66, 133, 244, 0.4);
+  --mw-btn-secondary-bg: rgba(255, 255, 255, 0.88);
+  --mw-btn-secondary-border: rgba(99, 102, 241, 0.2);
 }
 
 .dark[data-theme-style="google-2026"] {

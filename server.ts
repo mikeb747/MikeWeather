@@ -412,11 +412,13 @@ async function startServer(): Promise<void> {
     if (typeof src.mode === 'string' && VALID_OLED_MODES.includes(src.mode as OledMode)) {
       oledState.mode = src.mode as OledMode;
     }
-    oledState.autoCycle = parseBool(src.autoCycle, oledState.autoCycle);
+    const rawCycle = src.autoCycle !== undefined ? src.autoCycle : src.cycle;
+    oledState.autoCycle = parseBool(rawCycle, oledState.autoCycle);
     oledState.invert = parseBool(src.invert, oledState.invert);
     oledState.dim = parseBool(src.dim, oledState.dim);
-    if (src.rotation !== undefined) {
-      const raw = Number(src.rotation);
+    const rawRot = src.rotation !== undefined ? src.rotation : src.rot;
+    if (rawRot !== undefined) {
+      const raw = Number(rawRot);
       if (raw === 90 || raw === 1) oledState.rotation = 90;
       else if (raw === 180 || raw === 2) oledState.rotation = 180;
       else if (raw === 270 || raw === 3) oledState.rotation = 270;

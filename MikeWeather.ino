@@ -546,55 +546,68 @@ void drawDisplay() {
     } else if (activeMode == 4) {
       display.setTextSize(1);
       display.setTextWrap(true);
-      display.setCursor(0, 4);
+      display.setCursor(0, 2);
       display.print(oledCfg.line1);
-      display.setCursor(0, 36);
+      display.setCursor(0, 24);
       display.print(oledCfg.line2);
-      display.drawFastHLine(0, 72, 64, SSD1306_WHITE);
-      display.setCursor(0, 82);
+      display.drawFastHLine(0, 46, 64, SSD1306_WHITE);
+      display.setCursor(0, 52);
       display.print("T:");
       printVal(tAvg, 1);
       display.print("C");
-      display.setCursor(0, 96);
+      display.setCursor(0, 64);
       display.print("H:");
       printVal(hAvg, 0);
       display.print("%");
-      display.setCursor(0, 110);
+      display.setCursor(0, 76);
       printVal(sealevel, 0);
       display.print("hPa");
+      display.drawFastHLine(0, 90, 64, SSD1306_WHITE);
+      String ipStr = WiFi.softAPIP().toString();
+      int dot1 = ipStr.indexOf('.');
+      int dot2 = (dot1 >= 0) ? ipStr.indexOf('.', dot1 + 1) : -1;
+      display.setCursor(0, 96);
+      display.print("IP:");
+      if (dot2 >= 0) {
+        display.setCursor(0, 106);
+        display.print(ipStr.substring(0, dot2 + 1));
+        display.setCursor(0, 116);
+        display.print(ipStr.substring(dot2 + 1));
+      } else {
+        display.setCursor(0, 106);
+        display.print(ipStr);
+      }
     } else {
       display.setTextSize(1);
-      display.setCursor(0, 0);
+      display.setCursor(0, 2);
       display.print("T1:");
       printVal(t1, 1);
       display.print("C");
-      display.setCursor(0, 14);
+      display.setCursor(0, 16);
       display.print("T2:");
       printVal(t2, 1);
       display.print("C");
-      display.setCursor(0, 28);
+      display.setCursor(0, 30);
       display.print("T3:");
       printVal(t3, 1);
       display.print("C");
-      display.setCursor(0, 42);
+      display.setCursor(0, 44);
       display.print("AVG:");
       printVal(tAvg, 1);
       display.print("C");
-      display.drawFastHLine(0, 55, 64, SSD1306_WHITE);
-      display.setCursor(0, 62);
+      display.drawFastHLine(0, 58, 64, SSD1306_WHITE);
+      display.setCursor(0, 66);
       display.print("RH1:");
       printVal(h1, 0);
       display.print("%");
-      display.setCursor(0, 76);
+      display.setCursor(0, 80);
       display.print("RH2:");
       printVal(h2, 0);
       display.print("%");
-      display.setCursor(0, 92);
+      display.setCursor(0, 98);
       printVal(pressure, 1);
-      display.setCursor(0, 104);
+      display.setCursor(0, 110);
       display.print("hPa");
-      display.setCursor(0, 118);
-      display.print("192.168.4");
     }
 
     display.display();
@@ -654,48 +667,48 @@ void drawDisplay() {
     printVal(t3, 1);
     display.print(" C");
   } else if (activeMode == 4) {
-    // Custom 2-line message + live footer
+    // Custom 2-line message + live readings + AP IP address
     display.setTextSize(1);
-    display.setCursor(0, 4);
+    display.setCursor(0, 2);
     display.print(oledCfg.line1);
-    display.setCursor(0, 22);
+    display.setCursor(0, 16);
     display.print(oledCfg.line2);
-    display.drawFastHLine(0, 40, SCREEN_WIDTH, SSD1306_WHITE);
-    display.setCursor(0, 48);
+    display.drawFastHLine(0, 30, SCREEN_WIDTH, SSD1306_WHITE);
+    display.setCursor(0, 36);
     printVal(tAvg, 1);
-    display.print("C  ");
+    display.print("C ");
     printVal(hAvg, 0);
-    display.print("%  ");
+    display.print("% ");
     printVal(sealevel, 0);
     display.print("hPa");
+    display.setCursor(0, 52);
+    display.print("IP: ");
+    display.print(WiFi.softAPIP());
   } else {
-    // Mode 0: All Sensors (classic layout)
+    // Mode 0: All Sensors (classic layout, no IP address)
     display.setTextSize(1);
-    display.setCursor(0, 0);
+    display.setCursor(0, 2);
     display.print("T1:");
     printVal(t1, 1);
     display.print(" T2:");
     printVal(t2, 1);
 
-    display.setCursor(0, 14);
+    display.setCursor(0, 18);
     display.print("T3:");
     printVal(t3, 1);
     display.print(" Tavg:");
     printVal(tAvg, 1);
 
-    display.setCursor(0, 28);
+    display.setCursor(0, 34);
     display.print("RH1:");
     printVal(h1, 0);
     display.print("% RH2:");
     printVal(h2, 0);
     display.print("%");
 
-    display.setCursor(0, 42);
+    display.setCursor(0, 50);
     printVal(pressure, 1);
     display.print("hPa");
-
-    display.setCursor(0, 56);
-    display.print(WiFi.softAPIP());
   }
 
   display.display();
